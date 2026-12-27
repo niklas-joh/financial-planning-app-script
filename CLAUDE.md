@@ -40,37 +40,15 @@ folder. The rules above about load order and `src/`-prefixed `filePushOrder`
 entries apply to it too. CI runs its tests in the `Tests (bank-sync)` job.
 Current state, phases and deploy rules: `docs/BANK_SYNC_ROADMAP.md` (read it first).
 
-### `bank-sync/categoriser/` (Python, separate from Apps Script)
+The sheet has four tabs: `Overview`, `Transactions`, `Accounts`, `Categories`. Don't add tabs: new data goes on one of these or stays
+in the script. Layers: `src/core` decides (pure, tested in Node), `src/sheets` maps rows to tabs, `src/providers` reads sources,
+`src/lib/gas-*` and `src/entry` are the only files that touch Apps Script services.
 
-Python job that reads the Bank Sync sheet's `transactions` tab and writes only to the
-sheets in `Settings.writable_sheets`: `categorised`, its `categoriser_issues` log,
-`categoriser_rules` (columns matched by header name; job fills only
-`hits`/`wins`/`lastMatched`/`sample`; mining appends inactive rows, review answers with an
-`applyTo` other than "This row only" append active ones), `categoriser_taxonomy` and the `categoriser_review`
-inbox, whose ticked answers become reviewed `manual` rows (never to `transactions`; rows
-with `reviewed` = TRUE are never overwritten). The legacy "Financial Planning" sheet is
-read only, with a read-only token, and only by the hand-run
-`mine`/`evaluate`/`train`/`seed_taxonomy` commands. The model (`train`) is saved only to
-`~/categoriser/models/`; the daily run skips the model step if it is missing or broken.
-Problems such as duplicate `transactionId` rows or invalid rules are skipped and logged
-once in `categoriser_issues`, never allowed to stop the daily run. Not pushed with clasp.
-Details: `bank-sync/categoriser/README.md`.
-
-- Tests and fixtures use synthetic people, merchants and IBANs only (`tests/builders.py`);
-  real names, merchants and amounts stay in the sheets and `~/categoriser/data/`.
-- **Secrets and data live outside the repo** in `~/categoriser/` (`.env`, service-account
-  key, `data/`, `models/`, `logs/`). Never add them to the repo; the pre-commit hook
-  blocks CSVs, `.joblib`, `.env*` and credential files.
-- **Runs daily at 06:15** via launchd (`lu.niklas.categoriser`) from `~/categoriser/`,
-  using the Docker image `categoriser:local`.
-- **Deploying = merging to `main`.** Before each daily run, `run-scheduled.sh` fetches `main`
-  into `~/categoriser/repo` and rebuilds the image if `bank-sync/categoriser/` changed, but only
-  once that commit's `Tests (categoriser)` check is green on GitHub (pending/red CI, fetch or
-  build failure keep the current image). Runtime deps are capped below the next major version. Only a changed plist template needs
-  `scripts/install-schedule.sh` re-run (the log warns). To test a branch on the schedule, set
-  `CATEGORISER_AUTO_UPDATE=0` in `~/categoriser/.env` and run `install-schedule.sh` from it.
-  Apps Script changes never touch it.
-- Tests: `pytest` in `bank-sync/categoriser/` (no network); CI runs them in the `Tests (categoriser)` job.
+- The owner's choices live on the rows (`choice`, `onlyThis`, `setBy`, `chosenAt`). A sync must never overwrite a newer choice
+  (`TransactionsTab.save` re-reads them just before writing) or a row with `setBy` = `you`.
+- `onEdit` in `src/entry/edits.js` is a simple trigger: no services that need authorization, and well under 30 seconds.
+- Tests and fixtures use synthetic people, merchants and IBANs only; real names, merchants and amounts stay in the sheet.
+- `src/core/upgrade.js` and `src/entry/upgrade-sheet.js` are for the one-time move from the old tabs; remove them once it is done.
 
 ## Conventions
 

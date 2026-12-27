@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const BS = require('./load.js');
 const { withMasking } = require('./masking');
-const { fakeSheetBook } = require('./fake-sheet');
+const { fourTabs } = require('./four-tabs');
 
 const P = BS.CsvParse;
 const NOW = Date.parse('2026-09-01T08:00:00Z');
@@ -191,7 +191,7 @@ const file = (name, text) => ({ name, size: text.length, text: () => text });
 function folderRun(files, init) {
   const props = fakeProps(Object.assign({ CSV_FOLDER_ALEX: 'folder-1' }, init));
   let rows = [];
-  const raw = {};
+  const sheet = fourTabs();
   const env = { driveFolder: (id) => { assert.strictEqual(id, 'folder-1'); return { files: () => files }; } };
   const wired = { props, nowMs: () => NOW, connections: { all: () => [] }, store: { loadSession: () => null } };
   const deps = {
@@ -199,11 +199,12 @@ function folderRun(files, init) {
     isConnected: (c) => BS.ProviderRegistry.isConnected(c, wired),
     providerFor: (c) => BS.ProviderRegistry.create(c, wired, env),
     store: { load: () => rows, save: (r) => { rows = r; return r.length; } },
-    rawWriter: { writeTable: (tab, cols, r) => { raw[tab] = r; return r.length; } },
+    accounts: sheet.accounts,
+    csvEnds: () => BS.CsvFolders.exportEnds(props),
     nowMs: () => NOW,
     todayIso: () => '2026-09-01'
   };
-  return { props, wired, deps, rows: () => rows, raw, run: () => BS.SyncAll.run(deps) };
+  return { props, wired, deps, rows: () => rows, accounts: () => sheet.accountsTab.load(), run: () => BS.SyncAll.run(deps) };
 }
 
 test('csv provider: Sync all imports the folder; the same files again add and update nothing', () => withMasking(BS, true, () => {
@@ -212,11 +213,9 @@ test('csv provider: Sync all imports the folder; the same files again add and up
   const first = r.run();
   assert.deepStrictEqual(first.results.map((x) => [x.connection, x.status, x.transactions.added, x.transactions.updated]),
     [['csv-alex', 'ok', 3, 0]]);
-  assert.deepStrictEqual(r.rows().map((t) => [t.bank, t.connection, t.accountName, t.ibanMasked]),
-    Array(3).fill(['BIL', 'csv-alex', 'Current Private', '****1234']));
+  assert.deepStrictEqual(r.rows().map((t) => [t.account, t.connection]), Array(3).fill(['BIL Current Private', 'csv-alex']));
   assert.ok(r.rows().every((t) => !('apiFields' in t)));
-  assert.strictEqual(r.raw.raw_transactions[0]['api.Name'], 'Payment order');
-  assert.strictEqual(r.raw.raw_accounts.length, 1);
+  assert.deepStrictEqual(r.accounts().map((a) => [a.name, a.iban, a.owner, a.include]), [['BIL Current Private', '****1234', '', true]]);
   const again = r.run();
   assert.deepStrictEqual([again.results[0].transactions.added, again.results[0].transactions.updated], [0, 0]);
   assert.strictEqual(r.rows().length, 3);
@@ -330,7 +329,7 @@ test('csv t212 report: Sync all adds merchant and category to the API rows, adds
   // Built by the real module from a property name, as in production.
   const t212 = BS.T212Credentials.connections(fakeProps({ T212_API_KEY_ALEX: 'x' }))[0];
   const r = folderRun([file('report.csv', REPORT), file('bil.csv', bil(ROWS.rent))]);
-  r.deps.store = BS.TransactionsStore.create(fakeSheetBook(), (d) => d.toISOString().slice(0, 10));
+  r.deps.store = fourTabs().store;
   const csvProviderFor = r.deps.providerFor;
   r.deps.connections = [t212].concat(r.deps.connections);
   r.deps.isConnected = (c) => c === t212 || BS.ProviderRegistry.isConnected(c, r.wired);
@@ -344,7 +343,6 @@ test('csv t212 report: Sync all adds merchant and category to the API rows, adds
   const first = r.run();
   assert.deepStrictEqual(first.results.map((x) => [x.connection, x.transactions.added]), [['trading212-alex', 3], ['csv-alex', 1]]);
   assert.deepStrictEqual(first.details, { read: 4, enriched: 3 });
-  assert.match(BS.SyncAll.summarize(first), /Details from reports: 3 transactions updated \(4 read\)\./);
   const byId = () => Object.fromEntries(r.deps.store.load().map((t) => [t.transactionId, t]));
   assert.strictEqual(r.deps.store.load().length, 4);
   assert.deepStrictEqual([byId()['id-card-1'].counterparty, byId()['id-card-1'].category, byId()['id-card-1'].description],
@@ -359,62 +357,6 @@ test('csv t212 report: Sync all adds merchant and category to the API rows, adds
 
   const record = JSON.parse(r.props.map.CSV_IMPORTS_ALEX);
   assert.deepStrictEqual(record.sources['trading212-report'], { files: 1, rows: 4, from: '2026-08-19', to: '2026-08-22' });
-});
-
-test('csv t212 report (B1): unlabelled API rows wait in unclassified_transactions; Import CSV files moves them by the report', () => {
-  const api = (id, type, amount) => ({ provider: 'trading212', accountId: '1234567', transactionId: id, bookingDate: '2026-08-21', valueDate: '2026-08-21',
-    status: 'booked', amount, currency: 'EUR', amountEur: null, fxRate: null, fxRateDate: '', counterparty: '', description: type });
-  const T = BS.Config.TABS;
-  const book = fakeSheetBook();
-  const iso = (d) => d.toISOString().slice(0, 10);
-  const tab = (name) => BS.TransactionsStore.create(book, iso, name).load().map((t) => t.transactionId).sort();
-  const routedStore = () => {
-    const stores = {};
-    BS.TxnRouting.tabs().forEach((name) => { stores[name] = BS.TransactionsStore.create(book, iso, name); });
-    return BS.TxnRouting.createStore(stores);
-  };
-  const t212 = BS.T212Credentials.connections(fakeProps({ T212_API_KEY_ALEX: 'x' }))[0];
-  const files = [file('bil.csv', bil(ROWS.rent))];
-  const r = folderRun(files);
-  const csvProviderFor = r.deps.providerFor;
-  const csvConnections = r.deps.connections;
-  r.deps.connections = [t212].concat(csvConnections);
-  r.deps.isConnected = (c) => c === t212 || BS.ProviderRegistry.isConnected(c, r.wired);
-  r.deps.providerFor = (c) => (c !== t212 ? csvProviderFor(c) : {
-    listAccounts: () => [{ provider: 'trading212', accountId: '1234567', bank: 'Trading 212', connection: t212.key, currency: 'EUR' }],
-    getBalances: () => [],
-    maxWindowDays: Infinity,
-    getTransactions: () => [api('id-card-1', 'WITHDRAW', -53.46), api('id-cashback-1', 'DEPOSIT', 0.31), api('id-deposit-1', 'DEPOSIT', 100),
-      api('int-1', 'INTEREST_ON_FREE_CASH', 0.02)]
-  });
-
-  // Daily sync before any report: the API cannot tell a card payment from a transfer.
-  r.deps.store = routedStore();
-  r.run();
-  assert.deepStrictEqual(tab(T.UNCLASSIFIED_TRANSACTIONS), ['id-card-1', 'id-cashback-1', 'id-deposit-1']);
-  assert.deepStrictEqual(tab(T.INVESTMENT_TRANSACTIONS), ['int-1']);
-  assert.strictEqual(tab(T.TRANSACTIONS).length, 1);
-
-  // The report lands; Import CSV files runs only the CSV connections and still finds the rows.
-  files.push(file('report.csv', REPORT));
-  r.deps.connections = csvConnections;
-  r.deps.store = routedStore();
-  const imported = r.run();
-  assert.deepStrictEqual(imported.details, { read: 4, enriched: 3 });
-  assert.deepStrictEqual(tab(T.UNCLASSIFIED_TRANSACTIONS), []);
-  assert.deepStrictEqual(tab(T.INVESTMENT_TRANSACTIONS), ['int-1']);
-  // Card spending and the bank transfer (both sides of it, for B2) are on transactions.
-  assert.strictEqual(tab(T.TRANSACTIONS).length, 4);
-  assert.ok(['id-card-1', 'id-cashback-1', 'id-deposit-1'].every((id) => tab(T.TRANSACTIONS).includes(id)));
-  assert.match(BS.SyncAll.summarize(imported), /Moved between tabs: 3 to transactions\./);
-
-  // The next daily sync re-reads the API rows: nothing added, updated or moved.
-  r.deps.connections = [t212].concat(csvConnections);
-  r.deps.store = routedStore();
-  const again = r.run();
-  assert.deepStrictEqual(again.results.map((x) => [x.transactions.added, x.transactions.updated]), [[0, 0], [0, 0]]);
-  assert.strictEqual(BS.TxnRouting.movedText(again.moved), '');
-  assert.strictEqual(tab(T.TRANSACTIONS).length + tab(T.INVESTMENT_TRANSACTIONS).length + tab(T.UNCLASSIFIED_TRANSACTIONS).length, 5);
 });
 
 test('csv provider: the last-read record names only the first skipped files, so it fits one Script Property', () => {
@@ -531,49 +473,36 @@ test('csv avanza: a row that cannot be read skips the file and names the record 
   assert.throws(() => normalize(avanza(AV.sale.replace(';SEK;;;SEK;', ';kr;;;SEK;'))), /Record 1: An Avanza row has no currency code/);
 });
 
-test('csv avanza: Sync all puts Avanza rows on investment_transactions and BIL rows on transactions; overlapping exports add nothing', () => {
-  const T = BS.Config.TABS;
-  const book = fakeSheetBook();
-  const iso = (d) => d.toISOString().slice(0, 10);
-  const tab = (name) => BS.TransactionsStore.create(book, iso, name).load();
-  const routedStore = () => {
-    const stores = {};
-    BS.TxnRouting.tabs().forEach((name) => { stores[name] = BS.TransactionsStore.create(book, iso, name); });
-    return BS.TxnRouting.createStore(stores);
-  };
+test('csv avanza: an investment export adds its accounts but no transactions; Show status still counts its rows', () => {
   const files = [file('bil.csv', bil(ROWS.rent)), file('avanza-sedan-start.csv', avanza(AV.sale, AV.dividend, AV.reinvest, AV.risk, AV.tax))];
   const r = folderRun(files);
-  r.deps.store = routedStore();
-  const first = r.run();
-  assert.deepStrictEqual(first.results.map((x) => [x.transactions.added, x.transactions.updated]), [[6, 0]]);
-  assert.deepStrictEqual(tab(T.TRANSACTIONS).map((t) => t.bank), ['BIL']);
-  assert.deepStrictEqual(tab(T.INVESTMENT_TRANSACTIONS).map((t) => [t.bank, t.accountName, t.category]), [
-    ['Avanza', 'Demo ISK', 'SALJ'],
-    ['Avanza', 'Demo Pension', 'UTDELNING'],
-    ['Avanza', 'Demo Pension', 'ATERINV_UTDELNING'],
-    ['Avanza', 'Demo Pension', 'UTTAG_AV_RISKKOSTNAD'],
-    ['Avanza', 'Demo Pension', 'AVKASTNINGSSKATT']
+  assert.deepStrictEqual(r.run().results.map((x) => x.transactions.added), [1]);
+  assert.deepStrictEqual(r.rows().map((t) => t.account), ['BIL Current Private']);
+  assert.deepStrictEqual(r.accounts().map((a) => [a.name, a.kind, a.tracked]).sort(), [
+    ['Avanza Demo ISK', 'Investments', false], ['Avanza Demo Pension', 'Investments', false], ['BIL Current Private', 'Cash', true]
   ]);
-  assert.strictEqual(tab(T.UNCLASSIFIED_TRANSACTIONS).length, 0);
-  assert.deepStrictEqual(r.raw.raw_accounts.map((a) => a.accountName).sort(), ['Current Private', 'Demo ISK', 'Demo Pension']);
-  assert.strictEqual(BS.TxnRouting.movedText(first.moved), '');
+  assert.deepStrictEqual(r.run().results.map((x) => [x.transactions.added, x.transactions.updated]), [[0, 0]]);
+  assert.match(BS.CsvFolders.statusLines(r.props).join('\n'), /avanza: 1 file, 5 transactions/);
+});
 
-  // A later month's export overlapping the first: only its new row is added; nothing is updated or moved.
-  files.push(file('avanza-august.csv', avanza(AV.sale, AV.buy, AV.dividend, AV.reinvest, AV.risk)));
-  r.deps.store = routedStore();
-  const second = r.run();
-  assert.deepStrictEqual(second.results.map((x) => [x.transactions.added, x.transactions.updated]), [[1, 0]]);
-  assert.strictEqual(BS.TxnRouting.movedText(second.moved), '');
-  r.deps.store = routedStore();
-  const third = r.run();
-  assert.deepStrictEqual(third.results.map((x) => [x.transactions.added, x.transactions.updated]), [[0, 0]]);
-  assert.strictEqual(tab(T.INVESTMENT_TRANSACTIONS).length, 6);
-
-  // Show status: counts and dates per source only.
-  const lines = BS.CsvFolders.statusLines(r.props);
-  assert.deepStrictEqual(lines.slice(1), [
-    '  avanza: 2 files, 6 transactions, 2026-07-27 to 2026-08-20',
-    '  bil: 1 file, 1 transactions, 2026-08-28 to 2026-08-28'
-  ]);
-  assert.ok(!lines.join().includes('Demo') && !lines.join().includes('2102'));
+test('csv t212 report: a card payment waits as "Not itemised" until the report names the merchant', () => {
+  const api = (id, type, amount) => ({ provider: 'trading212', accountId: '1234567', transactionId: id, bookingDate: '2026-08-21', valueDate: '2026-08-21',
+    status: 'booked', amount, currency: 'EUR', amountEur: amount, fxRate: 1, fxRateDate: '2026-08-21', counterparty: '', description: type });
+  const t212 = BS.T212Credentials.connections(fakeProps({ T212_API_KEY_ALEX: 'x' }))[0];
+  const files = [];
+  const r = folderRun(files);
+  const csvProviderFor = r.deps.providerFor;
+  r.deps.connections = [t212].concat(r.deps.connections);
+  r.deps.isConnected = (c) => c === t212 || BS.ProviderRegistry.isConnected(c, r.wired);
+  r.deps.providerFor = (c) => (c !== t212 ? csvProviderFor(c) : {
+    listAccounts: () => [{ provider: 'trading212', accountId: '1234567', bank: 'Trading 212', connection: t212.key, currency: 'EUR' }],
+    getBalances: () => [], maxWindowDays: Infinity,
+    getTransactions: () => [api('id-card-1', 'WITHDRAW', -53.46), api('id-cashback-1', 'DEPOSIT', 0.31), api('id-deposit-1', 'DEPOSIT', 100), api('int-1', 'INTEREST_ON_FREE_CASH', 0.02)]
+  });
+  const choices = () => Object.fromEntries(r.rows().map((t) => [t.transactionId, t.choice]));
+  r.run();
+  assert.deepStrictEqual(choices(), { 'id-card-1': 'Not itemised', 'id-cashback-1': 'Not itemised', 'id-deposit-1': 'Not itemised' });
+  files.push(file('report.csv', REPORT));
+  r.run();
+  assert.deepStrictEqual(choices(), { 'id-card-1': 'Eating out', 'id-cashback-1': 'Other income', 'id-deposit-1': 'Transfer' });
 });

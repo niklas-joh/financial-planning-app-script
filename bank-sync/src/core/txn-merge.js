@@ -6,10 +6,12 @@
   const FX_FIELDS = ['amountEur', 'fxRate', 'fxRateDate'];
   /**
    * Details another source may add to a row (see `enrich`); a re-fetch without them keeps them.
-   * `classification` ('card', 'transfer' or 'investment', from the Trading 212 report) decides the row's
-   * tab (`core/txn-routing.js`).
+   * `classification` ('card', 'transfer' or 'investment', from the Trading 212 report) decides whether the row
+   * is kept (`Accounts.keeps`).
    */
   const DETAIL_FIELDS = ['counterparty', 'category', 'classification'];
+  /** What the owner decided on the row; a source never has these, so they always stay. */
+  const CHOICE_FIELDS = ['choice', 'onlyThis', 'setBy', 'chosenAt'];
 
   /**
    * @typedef {Object} FetchedRange
@@ -64,7 +66,8 @@
    * row is never downgraded to pending, and derived FX columns survive as long
    * as the amount, currency and date the rate depends on are unchanged; otherwise
    * they are left empty so the row is converted again. A counterparty or category
-   * the incoming row lacks is kept, and so is a classification (they may come from another source, see `enrich`).
+   * the incoming row lacks is kept, and so is a classification (they may come from another source, see `enrich`);
+   * the owner's category always stays.
    * @param {import('../providers/bank-provider.js').Transaction} previous - Stored row.
    * @param {import('../providers/bank-provider.js').Transaction} incoming - Fetched row.
    * @returns {import('../providers/bank-provider.js').Transaction} Row to store.
@@ -79,6 +82,9 @@
     });
     DETAIL_FIELDS.forEach(function (field) {
       if (isEmpty(next[field]) && previous[field] !== undefined) next[field] = previous[field];
+    });
+    CHOICE_FIELDS.forEach(function (field) {
+      if (previous[field] !== undefined) next[field] = previous[field];
     });
     return next;
   }
@@ -205,5 +211,5 @@
     };
   }
 
-  ns.TxnMerge = { merge: merge, enrich: enrich, rowKey: rowKey, effectiveDate: effectiveDate };
+  ns.TxnMerge = { merge: merge, enrich: enrich, sortRows: sortRows, rowKey: rowKey, effectiveDate: effectiveDate };
 })(globalThis.BankSync);

@@ -14,8 +14,7 @@ function fakeApps() {
     getUi: () => ({
       showModelessDialog: (html, title) => events.push({ kind: 'dialog', html, title }),
       alert: (text) => events.push({ kind: 'alert', text })
-    }),
-    getActiveSpreadsheet: () => ({ getSheetByName: (name) => (name === 'transactions' ? { getLastRow: () => 4 } : null) })
+    })
   };
   global.HtmlService = {
     createHtmlOutput: (content) => {
@@ -66,52 +65,25 @@ test('menu status: the summary opens in a modeless window, escaped, height cappe
   assert.strictEqual(title, 'Bank Sync: Status');
   assert.ok(html.content.includes('A &lt;b&gt; &amp; &quot;c&quot;'));
   assert.ok(!html.content.includes('<b>'));
-  assert.match(html.content, />Rows<\/td><td[^>]*>transactions 3, investment_transactions 0, unclassified_transactions 0</);
   assert.deepStrictEqual([html.width, html.height], [560, 560]);
 });
 
-test('menu sync all and import: the window opens after the lock is released, never as an alert', () => {
+test('menu update: the window opens after the lock is released, never as an alert, and the run is recorded', () => {
   const events = fakeApps();
-  const outcome = { results: [{ connection: 'csv-alex', status: 'ok', transactions: { added: 1, updated: 0, removed: 0, complete: true } }], raw: null, details: null, fx: null };
+  const outcome = { results: [{ connection: 'csv-alex', status: 'ok', transactions: { added: 1, updated: 0, removed: 0, complete: true } }],
+    details: null, fx: null, toSort: 3, accounts: { due: [] } };
   const p = props();
   const restore = stub({
-    Container: {
-      services: () => ({ props: p }),
-      syncAllDeps: () => ({ connections: [{ key: 'csv-alex', provider: 'csv' }] })
-    },
-    Gas: { dateTimeFormatter: () => () => '2026-10-25 10:00' },
-    SyncAll: { run: () => outcome }
+    Container: { services: () => ({ props: p }), sync: () => outcome },
+    Gas: { dateTimeFormatter: () => () => '2026-10-25 10:00' }
   });
   try {
-    BS.Menu.syncAll();
-    BS.Menu.importCsv();
-  } finally {
-    restore();
-  }
-  assert.deepStrictEqual(events.map((e) => e.kind), ['release', 'dialog', 'release', 'dialog']);
-  assert.deepStrictEqual(events.filter((e) => e.kind === 'dialog').map((e) => e.title), ['Bank Sync: Sync all', 'Bank Sync: Import CSV files']);
-  assert.match(events[1].html.content, /Sync finished: 1 new transaction</);
-  assert.match(events[1].html.content, />csv-alex<\/td><td[^>]*>1<\/td><td[^>]*>0<\/td><td[^>]*>0</);
-  assert.ok(p.getProperty('BS_LAST_RUN'), 'a manual Sync all is recorded');
-});
-
-test('menu re-process: the window opens after the lock is released and turns red when rows stay masked', () => {
-  const events = fakeApps();
-  const sync = { results: [{ connection: 'csv-alex', status: 'ok', transactions: { added: 0, updated: 2, removed: 0, complete: true } }], raw: null, details: null, fx: null };
-  const remaining = [{ tab: 'transactions', connection: 'csv-alex', accountName: 'A <b>', date: '2026-08-01', id: 't1', columns: ['description'], recoverable: false }];
-  const restore = stub({
-    Container: { services: () => ({ props: props() }), syncAllDeps: () => ({ rawWriter: {} }) },
-    Reprocess: { run: () => ({ sync, remaining }) }
-  });
-  try {
-    BS.Menu.reprocess();
+    BS.Menu.update();
   } finally {
     restore();
   }
   assert.deepStrictEqual(events.map((e) => e.kind), ['release', 'dialog']);
-  assert.strictEqual(events[1].title, 'Bank Sync: Re-process stored rows');
-  const content = events[1].html.content;
-  assert.match(content, /background:#fce8e6[^>]*>Re-process finished: 0 new transactions, 1 row still masked</);
-  assert.match(content, /- transactions \| csv-alex \| A &lt;b&gt; \| 2026-08-01 \| t1 \(description\)/);
-  assert.ok(!content.includes('<b>'));
+  assert.match(events[1].html.content, /Up to date: 1 new transaction</);
+  assert.match(events[1].html.content, />Lines to sort<\/td><td[^>]*>3</);
+  assert.ok(p.getProperty('BS_LAST_RUN'), 'a manual update is recorded');
 });

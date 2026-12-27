@@ -22,21 +22,16 @@
    * @property {string} TIMEZONE - IANA timezone used for date handling.
    * @property {boolean} MASK_ACCOUNT_NUMBERS - When true, IBANs and other account, card and reference numbers
    *   are cut to their last four characters ('****1234') before anything is stored: the `ibanMasked` column,
-   *   `counterpartyAccount`, `reference`, CSV texts and the `api.*` columns. When false (the default) they are
-   *   stored in full. Every such call goes through `Redact.maskAccount`. Log and error text is always
-   *   scrubbed by `Redact.text`, whatever this flag says. After turning it off, *Re-process stored rows*
-   *   rewrites rows synced while it was on.
+   *   `counterpartyAccount`, `reference` and CSV texts. When false (the default) they are stored in full. Every
+   *   such call goes through `Redact.maskAccount`. Log and error text is always scrubbed by `Redact.text`.
    * @property {Object} ENABLE_BANKING - API base URL, JWT claims/TTL, consent defaults.
    * @property {Object} LEGACY_CONNECTION - The single login that existed before connections were
    *   stored; used once to migrate its session. Connections are otherwise added with the
    *   Connect menu and kept in Script Properties.
    * @property {Object<string,string>} PROPERTY_KEYS - Script Properties key names.
    * @property {Object<string,string>} TABS - Sheet tab names.
-   * @property {Object} ROUTING - Which of the three transaction tabs a row is stored on (see
-   *   `core/txn-routing.js`): the providers whose rows are investment-account movements, and per provider
-   *   the movement types (`description`) that stay unclassified until a report labels them (Trading 212
-   *   card payments and cashback come through the API as plain WITHDRAW and DEPOSIT rows); and the CSV
-   *   sources (format ids, the prefix of their account ids) whose rows are investment-account movements.
+   * @property {Object} KEEP - Which movements of investment accounts are kept on `Transactions` (`Accounts.keeps`): the
+   *   Trading 212 movement types that can be card payments or transfers, and the CSV sources that never are.
    * @property {Object<string,number>} TRANSACTIONS - Sync tuning: first-run lookback and
    *   re-fetch overlap in days, fetch window size in days, page cap per fetch, and the
    *   run time budget in ms (kept under the 6-minute Apps Script limit).
@@ -67,11 +62,8 @@
    * @property {Object} CSV - CSV import: provider id, display name of its connections (one Drive folder per
    *   holder), the largest file read, and how many skipped files (and characters each) the last-read record
    *   names, so it stays far below the 9 KB Script Property limit.
-   * @property {{MAX_LISTED: number}} REPROCESS - *Re-process stored rows*: how many rows still holding a masked value
-   *   its summary names (the rest are counted).
-   * @property {Object} COVERAGE - The `data_coverage` tab: days per update frequency (the words typed in the
-   *   `frequency` columns), the default frequency of a CSV account per source (the prefix of its account id) and
-   *   otherwise, the default of a `manual_balances` item, and how many due accounts a summary or status line names.
+   * @property {Object} COVERAGE - How often accounts should be updated: days per word used in the hidden `frequency`
+   *   column of `Accounts`, and the word a new CSV account (per source, else the default) or typed balance starts with.
    * @property {{WARN_DAYS: Array<number>}} CONSENT - Days before a consent lapses on which a warning
    *   email is sent (each once per consent); one more is sent once it has lapsed.
    */
@@ -111,27 +103,16 @@
       CSV_FOLDER_PREFIX: 'CSV_FOLDER_',
       CSV_IMPORTS_PREFIX: 'CSV_IMPORTS_',
       LAST_RUN: 'BS_LAST_RUN',
-      ACCOUNTS_READ: 'BS_ACCOUNTS_READ',
       CONSENT_WARNED_PREFIX: 'BS_CONSENT_WARNED_'
     }),
     TABS: Object.freeze({
-      RAW_ACCOUNTS: 'raw_accounts',
-      RAW_BALANCES: 'raw_balances',
-      RAW_TRANSACTIONS: 'raw_transactions',
-      TRANSACTIONS: 'transactions',
-      INVESTMENT_TRANSACTIONS: 'investment_transactions',
-      UNCLASSIFIED_TRANSACTIONS: 'unclassified_transactions',
-      RATES: 'rates',
-      HOLDINGS: 'holdings',
-      DAILY_VALUES: 'daily_values',
-      ACCOUNT_OWNERS: 'account_owners',
-      DATA_COVERAGE: 'data_coverage',
-      MANUAL_BALANCES: 'manual_balances'
+      OVERVIEW: 'Overview',
+      TRANSACTIONS: 'Transactions',
+      ACCOUNTS: 'Accounts',
+      CATEGORIES: 'Categories'
     }),
-    ROUTING: Object.freeze({
-      INVESTMENT_PROVIDERS: Object.freeze({
-        trading212: Object.freeze({ unclearTypes: Object.freeze(['WITHDRAW', 'DEPOSIT']) })
-      }),
+    KEEP: Object.freeze({
+      TRADING212_TYPES: Object.freeze(['WITHDRAW', 'DEPOSIT']),
       INVESTMENT_CSV_SOURCES: Object.freeze(['avanza'])
     }),
     TRANSACTIONS: Object.freeze({
@@ -141,7 +122,6 @@
       MAX_PAGES: 50,
       LOCK_WAIT_MS: 30000,
       MIN_CONNECTION_BUDGET_MS: 15000,
-      RAW_RETENTION_DAYS: 365,
       DETAILS_MAX_AGE_DAYS: 7,
       TIME_BUDGET_MS: 270000
     }),
@@ -201,15 +181,11 @@
       MAX_SKIPPED_LISTED: 10,
       MAX_SKIPPED_CHARS: 200
     }),
-    REPROCESS: Object.freeze({
-      MAX_LISTED: 25
-    }),
     COVERAGE: Object.freeze({
       FREQUENCY_DAYS: Object.freeze({ daily: 1, weekly: 7, monthly: 31, quarterly: 92, yearly: 366 }),
       CSV_FREQUENCY: Object.freeze({ avanza: 'quarterly' }),
       DEFAULT_CSV_FREQUENCY: 'monthly',
-      DEFAULT_MANUAL_FREQUENCY: 'monthly',
-      MAX_LISTED: 10
+      DEFAULT_MANUAL_FREQUENCY: 'monthly'
     }),
     CONSENT: Object.freeze({
       WARN_DAYS: Object.freeze([30, 14, 7, 1])

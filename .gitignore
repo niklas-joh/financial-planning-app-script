@@ -42,12 +42,7 @@ secrets.*
 client_secret*.json
 .clasprc.json
 
-# Categoriser (Python). Repo is PUBLIC: no secrets, transaction data or models.
-bank-sync/categoriser/.env
-bank-sync/categoriser/credentials/
-bank-sync/categoriser/data/
-bank-sync/categoriser/models/
-bank-sync/categoriser/logs/
+# Repo is PUBLIC: no transaction data or models.
 *.csv
 *.joblib
 __pycache__/

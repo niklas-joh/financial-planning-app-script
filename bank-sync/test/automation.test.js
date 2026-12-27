@@ -30,7 +30,6 @@ const fakeTriggers = (initial) => {
 
 const okOutcome = (complete) => ({
   results: [{ connection: 'demo-bank-alex', status: 'ok', transactions: { added: 2, updated: 1, removed: 0, complete } }],
-  raw: null,
   fx: { changed: 3, missing: 0, waiting: 0, balancesMissing: 0, failed: [] }
 });
 
@@ -286,10 +285,10 @@ test('auto sync: due consent warnings are emailed; a mail failure fails the reco
 
 test('auto sync: status lines show whether the daily sync is on and the last run', () => {
   const off = BS.AutoSync.statusLines([], null);
-  assert.match(off[0], /^Daily sync: off/);
+  assert.match(off[0], /^Daily update: off/);
   assert.match(off[1], /^Monthly Trading 212 report: off/);
   const on = BS.AutoSync.statusLines([{ id: '1', handler: A.DAILY_HANDLER }, { id: '2', handler: A.REPORT_REQUEST_HANDLER }], null);
-  assert.match(on[0], /^Daily sync: on, between 6:00 and 7:00 \(Europe\/Brussels\)/);
+  assert.match(on[0], /^Daily update: on, between 6:00 and 7:00 \(Europe\/Brussels\)/);
   assert.strictEqual(on[1], 'Monthly Trading 212 report: on, requested on day 1 between 5:00 and 6:00, saved about 5 minutes later');
   assert.strictEqual(on[2], 'Last sync: none recorded yet');
 });

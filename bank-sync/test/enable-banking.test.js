@@ -144,21 +144,3 @@ test('token provider caches the JWT and errors clearly on missing credentials', 
   assert.strictEqual(signed, 1);
 });
 
-test('raw sync collects balances per account and writes both tabs with labels', () => {
-  const written = {};
-  const writer = { writeTable: (tab, cols, rows) => { written[tab] = rows; return rows.length; } };
-  const accounts = [
-    { accountId: 'a1', bank: 'Revolut', connection: 'revolut-niklas', accountName: 'Main', ibanMasked: '****1', product: '' },
-    { accountId: 'a2', bank: 'Revolut', connection: 'revolut-niklas', accountName: '', ibanMasked: '****1', product: 'Savings' }];
-  const provider = { getBalances: (id) => [{ accountId: id }] };
-  const data = BS.RawSync.collect(provider, accounts);
-  assert.deepStrictEqual(BS.RawSync.write(writer, data, [], '2026-04-01'), { accounts: 2, balances: 2, transactions: 0 });
-  assert.deepStrictEqual(written.raw_balances.map((b) => [b.connection, b.accountName]),
-    [['revolut-niklas', 'Main'], ['revolut-niklas', 'Savings']]);
-  assert.strictEqual(written.raw_transactions.length, 0);
-});
-
-test('toMatrix emits a header row and blanks for missing values', () => {
-  const m = BS.RawWriter.toMatrix([{ header: 'a', key: 'a' }, { header: 'b', key: 'b' }], [{ a: 1 }]);
-  assert.deepStrictEqual(m, [['a', 'b'], [1, '']]);
-});
