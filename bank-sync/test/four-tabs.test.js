@@ -59,7 +59,7 @@ test('merge: a re-fetched row keeps the owner\'s category', () => {
 
 test('accounts: a new account gets a line; the owner\'s changes stay; a provider total splits into cash and investments', () => {
   const { accountsTab, accounts } = fourTabs();
-  const connection = { key: 'trading212-alex', holder: 'Alex', provider: 'trading212' };
+  const connection = BS.T212Credentials.connections({ getKeys: () => ['T212_API_KEY_ALEX'] })[0];
   const listed = [{ provider: 'trading212', accountId: '77', bank: 'Trading 212', connection: 'trading212-alex', currency: 'EUR', accountName: 'Trading 212 EUR' }];
   assert.strictEqual(accounts.assign(listed, connection)[0].owner, 'alex');
   const balances = [{ accountId: '77', valueKind: 'total', amountEur: 100 }, { accountId: '77', valueKind: 'investments', amountEur: 80.5 }];
