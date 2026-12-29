@@ -117,7 +117,7 @@ test('overview: a group without categories is zero, not an error', () => {
 });
 
 /** An edit of one cell, as Apps Script reports it. */
-function edit(sheet, tab, row, column, value) {
+function edit(sheet, tab, row, column, value, { free = true, exclusive } = {}) {
   const grid = sheet.book.sheets[tab].grid;
   const oldValue = grid[row - 1][column - 1];
   grid[row - 1][column - 1] = value;
@@ -125,11 +125,15 @@ function edit(sheet, tab, row, column, value) {
   const event = {
     value, oldValue: oldValue === '' ? undefined : oldValue,
     source: Object.assign(sheet.book, { toast: (text) => toasts.push(text) }),
-    range: { getSheet: () => ({ getName: () => tab }), getRow: () => row, getColumn: () => column, getNumRows: () => 1, getNumColumns: () => 1 }
+    range: { getSheet: () => ({ getName: () => tab }), getRow: () => row, getColumn: () => column, getNumRows: () => 1, getNumColumns: () => 1,
+      setValue: (v) => { grid[row - 1][column - 1] = v; },
+      offset: (r, c) => ({ setValue: (v) => { grid[row - 1 + r][column - 1 + c] = v; } }) }
   };
   const container = BS.Container;
   let laidOut = 0;
-  BS.Container = { tabs: () => ({ ...fourTabs(sheet.book), refreshOverview: () => { laidOut++; } }) };
+  globalThis.LockService = { getScriptLock: () => ({ tryLock: () => free, releaseLock: () => {} }) };
+  globalThis.SpreadsheetApp = { flush: () => {} };
+  BS.Container = { tabs: () => ({ ...fourTabs(sheet.book, exclusive), refreshOverview: () => { laidOut++; } }) };
   try {
     globalThis.onEditForTest(event);
   } finally {
@@ -173,4 +177,48 @@ test('edit: switching an account off takes its lines out of Overview', () => {
   edit(sheet, 'Accounts', 2, 1, false);
   const grid = sheet.book.sheets.Transactions.grid;
   assert.deepStrictEqual(grid.slice(1).map((r) => r[grid[0].indexOf('counts')]), [false, false, false]);
+});
+
+test('edit: switching an account off writes only the counts column', () => {
+  const sheet = filled();
+  const grid = sheet.book.sheets.Transactions.grid;
+  const others = () => JSON.stringify(grid.map((r) => r.filter((_, i) => i !== grid[0].indexOf('counts'))));
+  grid[1][grid[0].indexOf('Details')] = 'a note';
+  const before = others();
+  edit(sheet, 'Accounts', 2, 1, false);
+  assert.strictEqual(others(), before);
+});
+
+test('edit: when a sync moved the lines just before, no line gets the category and the owner is told', () => {
+  const sheet = filled();
+  const { toasts } = edit(sheet, 'Transactions', 2, 7, 'Gifts', { exclusive: (action) => {
+    sheet.store.save([tx({ transactionId: 'new', counterparty: 'Newcomer' }), ...sheet.store.load().map((t) => ({ ...t, choice: '' }))]);
+    return action();
+  } });
+  assert.deepStrictEqual(fourTabs(sheet.book).store.load().map((t) => [t.transactionId, t.choice]), [['new', ''], ['a', ''], ['b', ''], ['c', '']]);
+  assert.match(toasts[0], /choose again/);
+});
+
+test('edit: emptying a category or ticking "Only this one" is not taken for a moved line', () => {
+  const sheet = filled();
+  edit(sheet, 'Transactions', 2, 7, 'Gifts');
+  assert.deepStrictEqual(edit(sheet, 'Transactions', 4, 8, 'TRUE').toasts, []);
+  const { toasts } = edit(sheet, 'Transactions', 2, 7, '');
+  assert.ok(!toasts.some((t) => /choose again/.test(t)));
+});
+
+test('edit: during a sync, a change on Accounts or Categories is put back and the owner is told', () => {
+  const sheet = filled();
+  assert.match(edit(sheet, 'Accounts', 2, 1, false, { free: false }).toasts[0], /not kept/);
+  const renamed = edit(sheet, 'Categories', 3, 2, 'Food', { free: false });
+  assert.deepStrictEqual([sheet.accountsTab.load()[0].include, sheet.categoriesTab.load()[1].category, renamed.laidOut], [true, 'Groceries', 0]);
+});
+
+test('edit: a typed balance gets a date, an emptied one loses it', () => {
+  const sheet = filled();
+  const at = sheet.accountsTab.position('balance');
+  edit(sheet, 'Accounts', 2, at, 12);
+  assert.match(sheet.accountsTab.load()[0].balanceDate, /^\d{4}-/);
+  edit(sheet, 'Accounts', 2, at, '');
+  assert.strictEqual(sheet.accountsTab.load()[0].balanceDate, '');
 });

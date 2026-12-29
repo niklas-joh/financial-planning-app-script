@@ -47,6 +47,9 @@ the category you replaced; choosing the old category again puts them back. Empty
 - Add a line for anything else you own or owe, such as a house or a loan (negative): tick Include, then name, kind and balance.
 - Untick Include to leave an account out of `Overview`.
 
+While an update runs, categories chosen on `Transactions` are kept, but changes on `Accounts` and `Categories` are put back with
+a message, because the update writes those tabs itself.
+
 The columns after the visible ones on `Transactions` and `Accounts` are hidden: the sync needs them. Columns are found by their
 header, so they can be moved but not renamed.
 
@@ -54,8 +57,9 @@ header, so they can be moved but not renamed.
 
 1. Push this version (`clasp push` from `bank-sync/`) and reload the sheet.
 2. *Bank Sync > Upgrade > 1. Upgrade to 4 tabs*. It copies the whole file in your Drive, then builds the new tabs. It stops without
-   writing anything when an account's number of transactions or total would differ. It also adds the older transactions from the
-   "Financial Planning" sheet, except the sources that copy a live account.
+   writing anything when an account's number of transactions or total would differ. It asks for the link of the old
+   "Financial Planning" sheet and adds its older transactions, except the sources that copy a live account.
+   If it stops half-way, delete the new tabs and run it again: the old tabs are unchanged.
 3. Check `Overview` and `Transactions`, then *Upgrade > 2. Delete the old tabs*.
 4. Turn off the old Python categoriser on the Mac, which this version replaces:
    `launchctl bootout gui/$(id -u)/lu.niklas.categoriser; rm ~/Library/LaunchAgents/lu.niklas.categoriser.plist`.

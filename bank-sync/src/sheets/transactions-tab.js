@@ -90,10 +90,13 @@
    * @param {Object} spreadsheet - Spreadsheet-like.
    * @param {function(Date): string} formatDate - Date to ISO date.
    * @param {function(): (function(Object): boolean)} countsFor - Gives the test for a transaction that counts on Overview.
-   * @returns {{exists: function(): boolean, load: function(): Array<Object>, save: function(Array<Object>): number,
-   *   saveChoices: function(Array<Object>, Array<number>): void, position: function(string): number}} Store.
+   * @param {function(function(): *): *} exclusive - Runs an action while nothing else writes this tab.
+   * @returns {{exists: function(): boolean, load: function({blanks: boolean}=): Array<Object>, save: function(Array<Object>): number,
+   *   exclusive: function(function(): *): *, saveChoices: function(Array<Object>, Array<number>): void,
+   *   saveCounts: function(): void, renameChoice: function(string, string): void, position: function(string): number}} Store.
+   *   `saveChoices` writes by position, so load the rows and call it inside one `exclusive`.
    */
-  function create(spreadsheet, formatDate, countsFor) {
+  function create(spreadsheet, formatDate, countsFor, exclusive) {
     const tab = ns.Config.TABS.TRANSACTIONS;
     const table = ns.Table.create(spreadsheet, tab, COLUMNS, formatDate);
     let written = '';
@@ -115,20 +118,39 @@
       });
     }
 
+    /**
+     * Writes one column again, leaving the rest of the tab alone.
+     * @param {string} key - Column.
+     * @param {function(Object): *} valueOf - Its cell for a row.
+     */
+    function saveColumn(key, valueOf) {
+      exclusive(function () {
+        const rows = table.load({ blanks: true });
+        if (!rows.length) return;
+        spreadsheet.getSheetByName(tab).getRange(2, table.position(key), rows.length, 1)
+          .setValues(rows.map(function (t) { return [t.transactionId ? valueOf(t) : '']; }));
+      });
+    }
+
     return {
       exists: table.exists,
+      exclusive: exclusive,
       load: table.load,
       position: table.position,
       save: function (rows) {
         const counts = countsFor();
-        const full = withNewerChoices(rows).map(function (t) {
-          return Object.assign({}, t, shownText(t), { month: monthOf(t), counts: counts(t) });
+        exclusive(function () {
+          const full = withNewerChoices(rows).map(function (t) {
+            return Object.assign({}, t, shownText(t), { month: monthOf(t), counts: counts(t) });
+          });
+          const print = JSON.stringify(full);
+          if (print !== written) table.save(full);
+          written = print;
         });
-        const print = JSON.stringify(full);
-        if (print !== written) table.save(full);
-        written = print;
         return rows.length;
       },
+      saveCounts: function () { saveColumn('counts', countsFor()); },
+      renameChoice: function (from, to) { saveColumn('choice', function (t) { return t.choice === from ? to : t.choice; }); },
       saveChoices: function (rows, changed) {
         const sheet = spreadsheet.getSheetByName(tab);
         const sorted = changed.slice().sort(function (a, b) { return a - b; });

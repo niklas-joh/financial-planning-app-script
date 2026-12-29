@@ -166,7 +166,10 @@
         'Transactions, Accounts and Categories from your data. The old tabs stay until you delete them. It takes a few minutes. Continue?',
       ui.ButtonSet.OK_CANCEL);
       if (answer !== ui.Button.OK) return;
-      showSummary('Bank Sync: Upgrade', withLock(function () { return ns.UpgradeSheet.run().join('\n'); }));
+      const link = ask('Older transactions', 'Paste the link of your old "Financial Planning" sheet to add its older transactions, ' +
+        'or leave this empty to go on without them:');
+      if (link === null) return;
+      showSummary('Bank Sync: Upgrade', withLock(function () { return ns.UpgradeSheet.run(link).join('\n'); }));
     });
   }
 

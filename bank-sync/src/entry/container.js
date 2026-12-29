@@ -75,6 +75,21 @@
   }
 
   /**
+   * Runs an action while no sync or edit writes `Transactions`. The flushes make it read what the last holder wrote,
+   * and write its own changes before the next one reads.
+   * @param {function(): *} action - Work to run.
+   * @returns {*} What the action returns.
+   */
+  function exclusive(action) {
+    return ns.Lock.hold(LockService.getDocumentLock(), ns.Config.TRANSACTIONS.LOCK_WAIT_MS, function () {
+      SpreadsheetApp.flush();
+      const result = action();
+      SpreadsheetApp.flush();
+      return result;
+    });
+  }
+
+  /**
    * The four tabs of the spreadsheet.
    * @param {Object} spreadsheet - Spreadsheet.
    * @returns {{accountsTab: Object, categoriesTab: Object, accounts: Object, store: Object, ready: function(): boolean,
@@ -86,7 +101,7 @@
     const accountsTab = ns.SmallTabs.accounts(spreadsheet, formatDate);
     const categoriesTab = ns.SmallTabs.categories(spreadsheet);
     const accounts = ns.Accounts.create(accountsTab);
-    const store = ns.TransactionsTab.create(spreadsheet, formatDate, function () { return ns.Accounts.counts(accounts.rows()); });
+    const store = ns.TransactionsTab.create(spreadsheet, formatDate, function () { return ns.Accounts.counts(accounts.rows()); }, exclusive);
     return {
       accountsTab: accountsTab, categoriesTab: categoriesTab, accounts: accounts, store: store,
       // `Transactions` alone proves nothing: Sheets ignores case, so it also finds the old `transactions`.

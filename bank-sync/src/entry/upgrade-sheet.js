@@ -3,8 +3,7 @@
  * (`Upgrade.build` decides what goes in them) and, as a separate step, deletes the old tabs. Remove with `core/upgrade.js`.
  */
 (function (ns) {
-  /** The old sheet with the transactions from before the sync. Only read. */
-  const HISTORY_SHEET = '1iE0v-ilG9jp9osaJGsdnvojgGo-GPn0-YlHuUM37Xc4';
+  /** Tab with the transactions from before the sync, in the old sheet the owner names. Only read. */
   const HISTORY_TAB = 'All Transactions';
   const OLD_TRANSACTIONS = 'transactions';
   /** `transactions` and `Transactions` are the same name to Sheets, so the old tab is renamed first. */
@@ -34,11 +33,25 @@
   }
 
   /**
+   * @param {string} link - Link of the old sheet, or '' to leave the older transactions out.
+   * @returns {Array<Object>} Its transactions.
+   * @throws {Error} When it is not a sheet link or has no transactions tab.
+   */
+  function historyFrom(link) {
+    if (!link) return [];
+    const id = (/\/d\/([\w-]{20,})/.exec(link) || [])[1];
+    const sheet = id && SpreadsheetApp.openById(id).getSheetByName(HISTORY_TAB);
+    if (!sheet) throw ns.Errors.config('That is not the link of a Google Sheet with the tab "' + HISTORY_TAB + '". Nothing was changed');
+    return rowsOf(sheet);
+  }
+
+  /**
    * Copies the file and builds the new tabs. Nothing is written to the file before the check in `Upgrade.build` passed.
+   * @param {string} historyLink - Link of the old sheet with older transactions, or ''.
    * @returns {Array<string>} What to tell the owner.
    * @throws {Error} When the new tabs are there already, the old ones are missing, or the totals differ.
    */
-  function run() {
+  function run(historyLink) {
     const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
     const formatDate = ns.Gas.dateFormatter(ns.Config.TIMEZONE);
     const tabs = ns.Config.TABS;
@@ -60,19 +73,24 @@
       transactions: rowsOf(source), unclassified: old('unclassified_transactions'), categorised: old('categorised'),
       owners: old('account_owners'), coverage: old('data_coverage'), balances: old('raw_balances'),
       manual: manual.rows.map(function (m) { return m.empty ? Object.assign({}, m, { amountEur: null }) : m; }),
-      history: rowsOf(SpreadsheetApp.openById(HISTORY_SHEET).getSheetByName(HISTORY_TAB))
+      history: historyFrom(historyLink)
     }, today, formatDate);
 
     const copyName = spreadsheet.getName() + ' (before 4 tabs, ' + today + ')';
     ns.Gas.copyFile(spreadsheet.getId(), copyName);
     if (source.getName() !== RENAMED) source.setName(RENAMED);
     const sheet = ns.Container.tabs(spreadsheet);
-    sheet.categoriesTab.save(built.categories);
-    sheet.accountsTab.save(built.accounts);
-    sheet.store.save(built.transactions);
-    ns.Look.transactions(spreadsheet);
-    ns.Look.smallTabs(spreadsheet);
-    sheet.refreshOverview();
+    try {
+      sheet.categoriesTab.save(built.categories);
+      sheet.accountsTab.save(built.accounts);
+      sheet.store.save(built.transactions);
+      ns.Look.transactions(spreadsheet);
+      ns.Look.smallTabs(spreadsheet);
+      sheet.refreshOverview();
+    } catch (e) {
+      throw ns.Errors.create('UpgradeError', 'The upgrade stopped half-way (' + e.message + '). Your old tabs are unchanged. Delete the ' +
+        'tabs ' + fresh.join(', ') + ' that are there, then run the upgrade again');
+    }
     fresh.forEach(function (name, i) {
       spreadsheet.setActiveSheet(spreadsheet.getSheetByName(name));
       spreadsheet.moveActiveSheet(i + 1);
