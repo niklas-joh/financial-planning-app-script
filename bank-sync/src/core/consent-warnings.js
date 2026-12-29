@@ -65,7 +65,7 @@
     const date = String(validUntil).slice(0, 10);
     const lapsed = warning.threshold === EXPIRED;
     const when = lapsed
-      ? 'lapsed on ' + date + '. Sync all cannot read this connection until you renew it.'
+      ? 'lapsed on ' + date + '. Bank Sync cannot read this connection until you renew it.'
       : 'lapses on ' + date + ' (' + (warning.daysLeft < 1 ? 'in less than a day' : 'in ' + warning.daysLeft + ' days') + ').';
     return {
       subject: 'Bank Sync: consent for ' + label + (lapsed ? ' has lapsed' : ' lapses on ' + date),

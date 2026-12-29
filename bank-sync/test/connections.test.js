@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const BS = require('./load');
 const { withMasking } = require('./masking');
-const { fakeSheetBook } = require('./fake-sheet');
+const { fourTabs } = require('./four-tabs');
 
 const NOW = Date.parse('2026-04-01T12:00:00Z');
 const memProps = () => {
@@ -177,7 +177,7 @@ function runAll(over) {
     { key: 'other-niklas', holder: 'niklas', bank: { aspspName: 'Other' } }
   ];
   let rows = [];
-  const raw = {};
+  const sheet = fourTabs();
   const clock = { now: NOW };
   const deps = {
     connections,
@@ -191,132 +191,53 @@ function runAll(over) {
       getTransactions: (id) => [txn({ accountId: id, transactionId: 'x-' + id })]
     }),
     store: { load: () => rows, save: (r) => { rows = r; return r.length; } },
-    rawWriter: { writeTable: (tab, cols, r) => { raw[tab] = r; return r.length; } },
+    accounts: sheet.accounts,
+    csvEnds: () => ({}),
     nowMs: () => clock.now,
     todayIso: () => '2026-04-01',
     ...over
   };
-  return { deps, rows: () => rows, raw, clock };
+  return { deps, rows: () => rows, accounts: () => sheet.accountsTab.load(), clock };
 }
 
 test('sync all: one lapsed connection does not stop the others; statuses are reported', () => {
-  const { deps, rows, raw } = runAll();
+  const { deps, rows, accounts } = runAll();
   const outcome = BS.SyncAll.run(deps);
   assert.deepStrictEqual(outcome.results.map((r) => [r.connection, r.status]),
     [['revolut-niklas', 'ok'], ['revolut-partner', 'error'], ['other-niklas', 'not connected']]);
   assert.match(outcome.results[1].error, /expired/);
   assert.deepStrictEqual(rows().map((t) => t.connection), ['revolut-niklas']);
-  assert.strictEqual(rows()[0].accountName, 'Main');
-  assert.strictEqual(raw.raw_accounts.length, 1);
-  assert.strictEqual(raw.raw_balances[0].connection, 'revolut-niklas');
-  // The fake provider returns one row per fetch window and the 90-day first run has three windows.
-  assert.deepStrictEqual(outcome.raw, { accounts: 1, balances: 1, transactions: 3 });
+  assert.match(rows()[0].account, /Main$/);
+  assert.deepStrictEqual(accounts().map((a) => [a.connection, a.owner, a.upTo]), [['revolut-niklas', 'niklas', '2026-04-01']]);
 });
 
 test('sync all: rows of a connection that is not synced keep their labels', () => {
   const { deps, rows } = runAll();
-  const earlier = txn({ accountId: 'a-other', transactionId: 'old', bank: 'Other', connection: 'other-niklas', accountName: 'Pot', ibanMasked: '****9' });
+  const earlier = txn({ accountId: 'a-other', transactionId: 'old', account: 'Other Pot', connection: 'other-niklas' });
   deps.store.save([earlier]);
   BS.SyncAll.run(deps);
   const kept = rows().find((t) => t.transactionId === 'old');
-  assert.deepStrictEqual([kept.bank, kept.connection, kept.accountName, kept.ibanMasked], ['Other', 'other-niklas', 'Pot', '****9']);
+  assert.deepStrictEqual([kept.account, kept.connection], ['Other Pot', 'other-niklas']);
 });
 
-test('sync all: skips connections once the shared time budget is nearly spent, writes no raw tabs if none ran', () => {
-  const { deps, raw } = runAll();
+test('sync all: skips connections once the shared time budget is nearly spent', () => {
+  const { deps, accounts } = runAll();
   const real = deps.nowMs;
   // The first call (run start) sees the real time; every later call sees an almost spent budget.
   let first = true;
   deps.nowMs = () => { if (first) { first = false; return real(); } return real() + BS.Config.TRANSACTIONS.TIME_BUDGET_MS - 1000; };
   const outcome = BS.SyncAll.run(deps);
   assert.ok(outcome.results.filter((r) => r.status !== 'not connected').every((r) => r.status === 'skipped: time budget'));
-  assert.strictEqual(outcome.raw, null);
-  assert.deepStrictEqual(raw, {});
+  assert.deepStrictEqual(accounts(), []);
 });
 
 test('sync all: the summary has counts per connection and no row content', () => {
   const { deps } = runAll();
-  const text = BS.SyncAll.summarize(BS.SyncAll.run(deps));
-  assert.match(text, /revolut-niklas: 1 added, 0 updated, 0 pending removed/);
-  assert.match(text, /revolut-partner: error \(AuthError: Consent has expired/);
-  assert.match(text, /other-niklas: not connected/);
-  assert.match(text, /Raw tabs: 1 accounts, 1 balances, 3 transactions\./);
-  assert.ok(!text.includes('x-a-'));
-});
-
-test('transactions tab gets the label columns next to each row', () => {
-  const m = BS.TransactionsStore.toMatrix([txn({ bank: 'Revolut', connection: 'revolut-niklas', accountName: 'Main', ibanMasked: '****1' })]);
-  const header = m[0];
-  const row = m[1];
-  ['bank', 'connection', 'accountName', 'ibanMasked'].forEach((k) => assert.ok(header.indexOf(k) !== -1 && header.indexOf(k) < header.indexOf('accountId')));
-  assert.strictEqual(row[header.indexOf('connection')], 'revolut-niklas');
-});
-
-test('raw writer: refreshed connections are replaced, others kept, legacy rows dropped, never a whole-tab clear', () => {
-  const book = fakeSheetBook();
-  const writer = BS.RawWriter.create(book);
-  const cols = BS.RawWriter.ACCOUNT_COLUMNS;
-  writer.writeTable('raw_accounts', cols, [
-    { provider: 'p', connection: 'revolut-niklas', accountId: 'n1', accountName: 'Old' },
-    { provider: 'p', connection: 'revolut-partner', accountId: 'p1', accountName: 'Keep' },
-    { provider: 'p', connection: 'revolut-partner', accountId: 'p2', accountName: 'Keep2' }]);
-  const header = book.sheets.raw_accounts.grid[0];
-  const row = (cells) => header.map((h) => cells[h] === undefined ? '' : cells[h]);
-  book.sheets.raw_accounts.grid.push(row({ provider: 'p', accountId: 'old-legacy', accountName: 'x' }));
-  const written = writer.writeTable('raw_accounts', cols,
-    [{ provider: 'p', connection: 'revolut-niklas', accountId: 'n1', accountName: 'New' }], ['revolut-niklas']);
-  assert.strictEqual(written, 3);
-  const nameCol = header.indexOf('accountName');
-  const names = book.sheets.raw_accounts.grid.slice(1).map((r) => r[nameCol]).filter(Boolean).sort();
-  assert.deepStrictEqual(names, ['Keep', 'Keep2', 'New']);
-  assert.ok(!book.sheets.raw_accounts.grid.some((r) => r.includes('old-legacy')));
-});
-
-test('raw writer: every API field becomes a column, kept rows keep theirs, formulas stay text', () => {
-  const book = fakeSheetBook();
-  const writer = BS.RawWriter.create(book);
-  const cols = BS.RawWriter.ACCOUNT_COLUMNS;
-  const mk = (conn, id, api) => BS.RawWriter.toRow({ provider: 'p', connection: conn, accountId: id, apiFields: api });
-  writer.writeTable('raw_accounts', cols, [mk('c1', 'a1', { 'postal_address.country': 'LU', credit_limit: 5 })]);
-  writer.writeTable('raw_accounts', cols, [mk('c2', 'a2', { usage: '=HYPERLINK("x")', legal_age: true })], ['c2']);
-  const [header, ...rows] = book.sheets.raw_accounts.grid;
-  ['api.credit_limit', 'api.legal_age', 'api.postal_address.country', 'api.usage'].forEach((h) => assert.ok(header.includes(h), h));
-  const by = (id) => rows.find((r) => r[header.indexOf('accountId')] === id);
-  assert.strictEqual(by('a1')[header.indexOf('api.postal_address.country')], 'LU');
-  assert.strictEqual(by('a1')[header.indexOf('api.credit_limit')], 5);
-  assert.strictEqual(by('a2')[header.indexOf('api.legal_age')], true);
-  const formatted = book.sheets.raw_accounts.formats.map((f) => f[0]);
-  assert.ok(formatted.includes(header.indexOf('api.usage') + 1), 'string column is plain text');
-  assert.ok(!formatted.includes(header.indexOf('api.credit_limit') + 1), 'number column is not');
-});
-
-test('raw writer: the balance amount stays numeric, text columns are plain text', () => {
-  const book = fakeSheetBook();
-  BS.RawWriter.create(book).writeTable('raw_balances', BS.RawWriter.BALANCE_COLUMNS, [{ connection: 'c', accountName: 'n', amount: 5 }]);
-  const cols = BS.RawWriter.BALANCE_COLUMNS.map((c) => c.key);
-  const formatted = book.sheets.raw_balances.formats.map((f) => f[0]);
-  assert.ok(formatted.includes(cols.indexOf('accountName') + 1));
-  assert.ok(!formatted.includes(cols.indexOf('amount') + 1));
-});
-
-test('sync all: a connection that failed keeps its earlier raw rows on the next run', () => {
-  const book = fakeSheetBook();
-  const first = runAll({ rawWriter: BS.RawWriter.create(book) });
-  BS.SyncAll.run(first.deps);
-  const okProvider = (c) => ({
-    listAccounts: () => [acct({ accountId: 'a-' + c.key, connection: c.key })],
-    getBalances: (id) => [{ accountId: id, amount: 1 }], getTransactions: () => []
-  });
-  const failing = { listAccounts: () => { throw BS.Errors.auth('expired'); } };
-  const second = runAll({
-    rawWriter: BS.RawWriter.create(book),
-    isConnected: () => true,
-    providerFor: (c) => (c.key === 'revolut-niklas' ? failing : okProvider(c))
-  });
-  BS.SyncAll.run(second.deps);
-  const kept = book.sheets.raw_accounts.grid.slice(1).map((r) => r[2]).filter(Boolean);
-  assert.ok(kept.includes('revolut-niklas'), 'earlier row of the failed connection is still there');
-  assert.ok(kept.includes('revolut-partner'));
+  const view = BS.SyncAll.view(BS.SyncAll.run(deps));
+  assert.deepStrictEqual([view.table.rows[0].name, view.table.rows[0].counts], ['revolut-niklas', [1, 0]]);
+  assert.match(view.table.rows[1].error, /AuthError: Consent has expired/);
+  assert.strictEqual(view.table.rows[2].error, 'not connected');
+  assert.ok(!JSON.stringify(view).includes('x-a-'));
 });
 
 test('auth.complete rejects a pending state saved before connections existed', () => {
@@ -389,26 +310,6 @@ test('API fields too large for one property are skipped without failing', () => 
   assert.strictEqual(store.loadApiFields('a1').k, 'small');
 });
 
-test('sync all: a connection that fails while reading balances writes nothing for it and keeps its raw rows', () => {
-  const book = fakeSheetBook();
-  const ok = (c) => ({ listAccounts: () => [acct({ accountId: 'a-' + c.key, connection: c.key })], getBalances: (id) => [{ accountId: id, amount: 1 }], getTransactions: () => [] });
-  const first = runAll({ rawWriter: BS.RawWriter.create(book), isConnected: () => true, providerFor: ok });
-  first.deps.connections = first.deps.connections.slice(0, 2);
-  BS.SyncAll.run(first.deps);
-  const second = runAll({
-    rawWriter: BS.RawWriter.create(book), isConnected: () => true,
-    providerFor: (c) => (c.key === 'revolut-partner'
-      ? { listAccounts: () => [acct({ accountId: 'a-x', connection: c.key })], getBalances: () => { throw BS.Errors.http(500, 'down'); } }
-      : ok(c))
-  });
-  second.deps.connections = second.deps.connections.slice(0, 2);
-  const outcome = BS.SyncAll.run(second.deps);
-  assert.deepStrictEqual(outcome.results.map((r) => r.status), ['ok', 'error']);
-  const grid = book.sheets.raw_accounts.grid;
-  const col = grid[0].indexOf('connection');
-  assert.ok(grid.slice(1).some((r) => r[col] === 'revolut-partner'), 'its earlier raw row is still there');
-});
-
 test('account name falls back to the readable type and currency when the bank sends no name', () => {
   const labelsFor = BS.AccountLabels.lookup([
     acct({ accountId: 'x', accountName: '', product: '', accountType: 'CACC', currency: 'SEK' }),
@@ -432,85 +333,6 @@ test('transactions keep every API field (account numbers masked) for the raw tab
   assert.strictEqual(f.merchant_category_code, '5411');
   assert.ok(!JSON.stringify(f).includes('GB82'));
 }));
-
-test('sync: raw rows carry API fields and labels; the stored rows never get apiFields', () => {
-  let stored = [];
-  const rows = [{ ...txn({ transactionId: 'r1', bookingDate: '2026-03-30' }), apiFields: { 'creditor.name': 'Shop' } }];
-  const result = BS.TxnSync.run({
-    provider: { getTransactions: () => rows },
-    accounts: [acct({})],
-    store: { load: () => stored, save: (r) => { stored = r; return r.length; } },
-    nowMs: () => NOW, todayIso: () => '2026-04-01'
-  });
-  assert.ok(result.rawRows.length >= 1);
-  assert.deepStrictEqual([result.rawRows[0].apiFields['creditor.name'], result.rawRows[0].connection], ['Shop', 'revolut-niklas']);
-  assert.ok(stored.length >= 1 && stored.every((t) => t.apiFields === undefined));
-});
-
-test('sync all: raw_transactions shows each connection\'s latest fetch with api.* columns and keeps the others', () => {
-  const book = fakeSheetBook();
-  const provider = (field) => (c) => ({
-    listAccounts: () => [acct({ accountId: 'a-' + c.key, connection: c.key })],
-    getBalances: () => [],
-    getTransactions: (id) => [{ ...txn({ accountId: id, transactionId: 't-' + id }), apiFields: { 'creditor.name': field } }]
-  });
-  const first = runAll({ rawWriter: BS.RawWriter.create(book), isConnected: () => true, providerFor: provider('First') });
-  first.deps.connections = first.deps.connections.slice(0, 2);
-  BS.SyncAll.run(first.deps);
-  const second = runAll({
-    rawWriter: BS.RawWriter.create(book), isConnected: (c) => c.key === 'revolut-niklas', providerFor: provider('Second')
-  });
-  second.deps.connections = second.deps.connections.slice(0, 2);
-  BS.SyncAll.run(second.deps);
-  const [header, ...rows] = book.sheets.raw_transactions.grid;
-  const by = (conn) => rows.find((r) => r[header.indexOf('connection')] === conn);
-  assert.ok(header.includes('api.creditor.name'));
-  assert.strictEqual(by('revolut-niklas')[header.indexOf('api.creditor.name')], 'Second');
-  assert.strictEqual(by('revolut-partner')[header.indexOf('api.creditor.name')], 'First');
-  assert.strictEqual(by('revolut-niklas')[header.indexOf('accountName')], 'Main');
-});
-
-test('sync all: raw_transactions accumulates across runs, newest first, and a refetched row replaces its older copy', () => {
-  const book = fakeSheetBook();
-  const fetchOf = (rows) => (c) => ({
-    listAccounts: () => [acct({ accountId: 'a-' + c.key, connection: c.key })],
-    getBalances: () => [],
-    getTransactions: (id) => rows.map((r) => ({ ...txn({ accountId: id, transactionId: r.id, bookingDate: r.date }),
-      apiFields: { note: r.note } }))
-  });
-  const run = (rows) => {
-    const r = runAll({ rawWriter: BS.RawWriter.create(book), isConnected: () => true, providerFor: fetchOf(rows) });
-    r.deps.connections = r.deps.connections.slice(0, 1);
-    BS.SyncAll.run(r.deps);
-  };
-  run([{ id: 'old', date: '2026-01-05', note: 'first' }, { id: 'same', date: '2026-02-01', note: 'first' }]);
-  run([{ id: 'same', date: '2026-02-01', note: 'second' }, { id: 'new', date: '2026-03-01', note: 'second' }]);
-  const [header, ...rows] = book.sheets.raw_transactions.grid;
-  const col = (name) => header.indexOf(name);
-  assert.deepStrictEqual(rows.map((r) => r[col('transactionId')]), ['new', 'same', 'old']);
-  assert.deepStrictEqual(rows.map((r) => r[col('api.note')]), ['second', 'second', 'first']);
-});
-
-test('raw writer: no column for an API field that is only a null parent of nested fields', () => {
-  const book = fakeSheetBook();
-  const mk = (api) => BS.RawWriter.toRow({ provider: 'p', connection: 'c', accountId: 'x' + Math.random(), apiFields: api });
-  BS.RawWriter.create(book).writeTable('raw_transactions', BS.RawWriter.TRANSACTION_COLUMNS, [
-    mk({ creditor: '', 'creditor_account.iban': '****1', note: '' }),
-    mk({ 'creditor.name': 'Shop', 'creditor_account.iban': '', note: 'n' })]);
-  const header = book.sheets.raw_transactions.grid[0];
-  assert.ok(header.includes('api.creditor.name') && header.includes('api.note'));
-  assert.ok(!header.includes('api.creditor'), 'null parent column dropped');
-  assert.ok(header.includes('api.creditor_account.iban'));
-});
-
-test('balances name their description column clearly and keep the bank text', () => {
-  const b = BS.EbNormalize.normalizeBalance({ name: 'Available balance', balance_type: 'ITAV',
-    balance_amount: { amount: '1.00', currency: 'SEK' } }, 'a1', 't');
-  assert.strictEqual(b.description, 'Available balance');
-  assert.strictEqual(b.name, undefined);
-  assert.ok(BS.RawWriter.BALANCE_COLUMNS.some((c) => c.key === 'description'));
-  assert.ok(!BS.RawWriter.BALANCE_COLUMNS.some((c) => c.key === 'name'));
-});
 
 function migrationSetup(session) {
   const props = memProps();

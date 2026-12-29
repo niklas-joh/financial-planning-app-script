@@ -108,7 +108,7 @@
         '<p><a href="' + escapeHtml(started.url) + '" target="_blank">Open Pluxee sign-in</a></p>' +
         '<p>Your browser will try to open an address starting <code>app.pluxee.consumers.eva://</code> and fail ' +
         'to — that is expected. Copy that whole address from the address bar, then run ' +
-        '<b>Bank Sync &gt; Finish Pluxee connection</b> and paste it.</p>')
+        '<b>Bank Sync &gt; Setup &gt; Finish Pluxee connection</b> and paste it.</p>')
         .setWidth(420).setHeight(240);
       SpreadsheetApp.getUi().showModalDialog(html, 'Connect Pluxee (' + started.holder + ')'); // title is plain text (holder is a slug)
     });
@@ -123,7 +123,7 @@
       const done = ns.Container.pluxeeConnect().finish(pasted);
       SpreadsheetApp.getUi().alert('Pluxee is connected for ' + done.holder + '. ' +
         'Make sure ' + ns.PluxeeCredentials.namesForHolder(done.holder).card +
-        ' holds the card id (see the README), then run Sync all.');
+        ' holds the card id (see the README), then run Update now.');
     });
   }
 
@@ -137,8 +137,8 @@
     return ns.Lock.run(LockService, ns.Config.TRANSACTIONS.LOCK_WAIT_MS, action);
   }
 
-  /** Syncs accounts, balances and transactions for every connected login, then fills the EUR columns. */
-  function syncAll() {
+  /** Reads every source (banks, Trading 212, Pluxee, the CSV folders), then fills categories, accounts and Overview. */
+  function update() {
     guarded(function () {
       const summary = withLock(function () {
         const wired = ns.Container.services();
@@ -146,7 +146,7 @@
         const now = function () { return ns.Gas.dateTimeFormatter(ns.Config.TIMEZONE)(new Date()); };
         let outcome;
         try {
-          outcome = ns.SyncAll.run(ns.Container.syncAllDeps(wired));
+          outcome = ns.Container.sync(wired);
         } catch (e) {
           ns.AutoSync.recordManual(lastRun, { error: e }, now());
           throw e;
@@ -154,44 +154,36 @@
         ns.AutoSync.recordManual(lastRun, { outcome: outcome }, now());
         return ns.SyncAll.view(outcome);
       });
-      showSummary('Bank Sync: Sync all', summary);
+      showSummary('Bank Sync: Update now', summary);
     });
   }
 
-  /**
-   * Imports the CSV files in every holder's Drive folder now: Sync all limited to the CSV connections
-   * (Sync all and the daily sync read the folders too). Leaves the Sync all last-run record alone.
-   */
-  function importCsv() {
+  /** Copies the file, then gives the lines their type, category and sub-category. Deletes nothing. */
+  function upgrade() {
     guarded(function () {
-      const summary = withLock(function () {
-        const wired = ns.Container.services();
-        const deps = ns.Container.syncAllDeps(wired);
-        deps.connections = deps.connections.filter(function (c) { return c.provider === ns.Config.CSV.PROVIDER_ID; });
-        if (!deps.connections.length) {
-          return 'No CSV folder set. Add ' + ns.Config.PROPERTY_KEYS.CSV_FOLDER_PREFIX +
-            '<HOLDER> with the Drive folder id in Script Properties (see the README).';
-        }
-        const outcome = ns.SyncAll.run(deps);
-        return ns.SyncAll.view(outcome, ns.CsvFolders.statusLines(wired.props));
-      });
-      showSummary('Bank Sync: Import CSV files', summary);
+      const link = ask('Add types and sub-categories', 'This makes a copy of the whole file in your Drive, then splits Category into Type, Category and ' +
+        'Sub-category, adds Investments, and connects Emergency Fund and Cash Flow Scenarios to the new tabs. It takes a few minutes.\n\n' +
+        'Paste the link of your old "Financial Planning" sheet, which has the sub-categories of the older transactions ' +
+        '(or leave this empty to go on without them):');
+      if (link === null) return;
+      showSummary('Bank Sync: Upgrade', withLock(function () { return ns.UpgradeSheet.run(link).join('\n'); }));
     });
   }
 
-  /**
-   * Re-reads every Enable Banking connection's stored history and every CSV folder, so rows stored while
-   * `MASK_ACCOUNT_NUMBERS` was on are rewritten with full account numbers; lists the rows that stay masked.
-   * Leaves the Sync all last-run record alone.
-   */
-  function reprocess() {
+  /** Deletes the old tabs after the owner confirms the list. */
+  function deleteOldTabs() {
     guarded(function () {
-      const summary = withLock(function () {
-        const wired = ns.Container.services();
-        const sync = ns.Container.syncAllDeps(wired);
-        return ns.Reprocess.view(ns.Reprocess.run({ sync: sync, rawReader: sync.rawWriter }));
-      });
-      showSummary('Bank Sync: Re-process stored rows', summary);
+      const ui = SpreadsheetApp.getUi();
+      const names = ns.UpgradeSheet.oldTabs();
+      if (!names.length) {
+        ui.alert('There are no old tabs left.');
+        return;
+      }
+      const answer = ui.alert('Delete ' + names.length + ' old tabs?', names.join(', ') +
+        '\n\nCheck Overview, Transactions, Investments, Emergency Fund and Cash Flow Scenarios first. The copy made by the upgrade still has these tabs.', ui.ButtonSet.OK_CANCEL);
+      if (answer !== ui.Button.OK) return;
+      withLock(function () { ns.UpgradeSheet.deleteOldTabs(names); });
+      ui.alert('Done. ' + names.length + ' tabs deleted.');
     });
   }
 
@@ -210,7 +202,7 @@
     guarded(function () {
       const created = ns.AutoSync.enable(ns.Gas.triggers());
       SpreadsheetApp.getUi().alert((created ? 'Daily sync is on.' : 'Daily sync was already on.') +
-        ' Sync all runs every day ' + ns.AutoSync.scheduleText() +
+        ' Everything is updated every day ' + ns.AutoSync.scheduleText() +
         ' and emails you before a bank consent lapses. A Trading 212 report is requested ' + ns.AutoSync.reportScheduleText() +
         ' each month and saved to the exports folder. Show status shows the last run.');
     });
@@ -230,10 +222,7 @@
   function status() {
     guarded(function () {
       const s = ns.Container.services();
-      const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
       showSummary('Bank Sync: Status', ns.ProviderRegistry.statusLines(s)
-        .concat([ns.AccountOwners.statusLine(ns.AccountOwnersTab.create(spreadsheet)), ns.TxnRouting.statusLine(spreadsheet),
-          ns.DataCoverage.statusLine(ns.DataCoverageTab.create(spreadsheet, ns.Gas.dateFormatter(ns.Config.TIMEZONE)))])
         .concat(ns.AutoSync.statusLines(ns.Gas.triggers().list(), ns.LastRun.create(s.props).load()))
         .join('\n'));
     });
@@ -241,26 +230,28 @@
 
   ns.Menu = {
     connect: connect, connectPluxee: connectPluxee, finishPluxee: finishPluxee,
-    syncAll: syncAll, importCsv: importCsv, reprocess: reprocess, requestT212Report: requestT212Report, status: status,
+    update: update, upgrade: upgrade, deleteOldTabs: deleteOldTabs, requestT212Report: requestT212Report, status: status,
     enableDailySync: enableDailySync, disableDailySync: disableDailySync
   };
 })(globalThis.BankSync);
 
 /** Adds the Bank Sync menu when the spreadsheet opens. */
 function onOpen() {
-  SpreadsheetApp.getUi().createMenu('Bank Sync')
-    .addItem('Connect a bank...', 'menuConnect')
-    .addItem('Connect Pluxee...', 'menuConnectPluxee')
-    .addItem('Finish Pluxee connection...', 'menuFinishPluxee')
-    .addItem('Sync all', 'menuSyncAll')
-    .addItem('Import CSV files', 'menuImportCsv')
-    .addItem('Request Trading 212 report', 'menuRequestT212Report')
-    .addItem('Show status', 'menuStatus')
-    .addSeparator()
-    .addItem('Re-process stored rows', 'menuReprocess')
-    .addSeparator()
-    .addItem('Enable daily sync', 'menuEnableDailySync')
-    .addItem('Disable daily sync', 'menuDisableDailySync')
+  const ui = SpreadsheetApp.getUi();
+  ui.createMenu('Bank Sync')
+    .addItem('Update now', 'menuUpdate')
+    .addSubMenu(ui.createMenu('Setup')
+      .addItem('Connect a bank...', 'menuConnect')
+      .addItem('Connect Pluxee...', 'menuConnectPluxee')
+      .addItem('Finish Pluxee connection...', 'menuFinishPluxee')
+      .addItem('Request Trading 212 report', 'menuRequestT212Report')
+      .addItem('Show status', 'menuStatus')
+      .addSeparator()
+      .addItem('Turn daily update on', 'menuEnableDailySync')
+      .addItem('Turn daily update off', 'menuDisableDailySync'))
+    .addSubMenu(ui.createMenu('Upgrade')
+      .addItem('1. Add types and sub-categories', 'menuUpgrade')
+      .addItem('2. Delete the old tabs', 'menuDeleteOldTabs'))
     .addToUi();
 }
 
@@ -273,14 +264,14 @@ function menuConnectPluxee() { BankSync.Menu.connectPluxee(); }
 /** Menu entry: finish a Pluxee sign-in by pasting the redirect address. */
 function menuFinishPluxee() { BankSync.Menu.finishPluxee(); }
 
-/** Menu entry: sync everything. */
-function menuSyncAll() { BankSync.Menu.syncAll(); }
+/** Menu entry: read every source and refresh the tabs. */
+function menuUpdate() { BankSync.Menu.update(); }
 
-/** Menu entry: import the CSV files in the Drive folders now. */
-function menuImportCsv() { BankSync.Menu.importCsv(); }
+/** Menu entry: give the lines types and sub-categories. */
+function menuUpgrade() { BankSync.Menu.upgrade(); }
 
-/** Menu entry: rewrite rows stored while account numbers were masked (re-fetch and re-import). */
-function menuReprocess() { BankSync.Menu.reprocess(); }
+/** Menu entry: delete the old tabs. */
+function menuDeleteOldTabs() { BankSync.Menu.deleteOldTabs(); }
 
 /** Menu entry: ask Trading 212 for a report now; it is saved to the exports folder a few minutes later. */
 function menuRequestT212Report() { BankSync.Menu.requestT212Report(); }

@@ -60,67 +60,104 @@
   }
 
   /**
-   * Builds the FX service for one run: ECB rates from Frankfurter, kept on the Rates tab
-   * and in the script cache.
-   * @param {Object} spreadsheet - The Bank Sync spreadsheet.
-   * @param {function(Date): string} formatDate - Date to ISO date in the configured time zone.
+   * Builds the FX service for one run: ECB rates from Frankfurter, kept in the script cache. Each transaction stores
+   * the rate it was converted at, so there is nothing to keep on a tab.
    * @param {function(): string} todayIso - Today's date.
    * @returns {Object} FxService.
    */
-  function fxService(spreadsheet, formatDate, todayIso) {
+  function fxService(todayIso) {
     return ns.FxService.create({
       fetchRates: ns.Frankfurter.create(ns.Gas.http()).fetchRates,
-      rates: ns.RatesStore.create(spreadsheet, formatDate),
+      rates: { load: function () { return {}; }, save: function () { return 0; } },
       cache: ns.Gas.cache(),
       todayIso: todayIso
     });
   }
 
   /**
-   * Builds the store over the three transaction tabs (`transactions`, `investment_transactions`,
-   * `unclassified_transactions`); each row is written to its tab by `TxnRouting.tabFor`.
-   * @param {Object} spreadsheet - The Bank Sync spreadsheet.
-   * @param {function(Date): string} formatDate - Date to ISO date in the configured time zone.
-   * @returns {Object} Routed store.
+   * Runs an action while no sync or edit writes `Transactions`. The flushes make it read what the last holder wrote,
+   * and write its own changes before the next one reads.
+   * @param {function(): *} action - Work to run.
+   * @returns {*} What the action returns.
    */
-  function transactionsStore(spreadsheet, formatDate) {
-    const stores = {};
-    ns.TxnRouting.tabs().forEach(function (tab) { stores[tab] = ns.TransactionsStore.create(spreadsheet, formatDate, tab); });
-    return ns.TxnRouting.createStore(stores);
+  function exclusive(action) {
+    return ns.Lock.hold(LockService.getDocumentLock(), ns.Config.TRANSACTIONS.LOCK_WAIT_MS, function () {
+      SpreadsheetApp.flush();
+      const result = action();
+      SpreadsheetApp.flush();
+      return result;
+    });
   }
 
   /**
-   * Builds everything one Sync all run needs. Used by the menu and by the daily trigger, so
-   * both run exactly the same sync.
-   * @param {Object} wired - Services from `services()`.
-   * @returns {import('../core/sync-all.js').SyncAllDeps} Dependencies for `SyncAll.run`.
+   * The tabs of the spreadsheet.
+   * @param {Object} spreadsheet - Spreadsheet.
+   * @returns {{accountsTab: Object, categoriesTab: Object, accounts: Object, store: Object, investments: Object, ready: function(): boolean,
+   *   refresh: function(): void, refreshDropdowns: function(Array<Object>, Array<number>, Array<Object>): void}} The tables,
+   *   the accounts of this run, whether the tabs are there in their current form, a way to lay out `Overview` and every
+   *   dropdown after the category list or the lines changed, and one to set the dropdowns of some lines.
    */
-  function syncAllDeps(wired) {
+  function tabs(spreadsheet) {
     const formatDate = ns.Gas.dateFormatter(ns.Config.TIMEZONE);
+    const accountsTab = ns.SmallTabs.accounts(spreadsheet, formatDate);
+    const categoriesTab = ns.SmallTabs.categories(spreadsheet);
+    const accounts = ns.Accounts.create(accountsTab);
+    const store = ns.TransactionsTab.create(spreadsheet, formatDate, function () { return ns.Accounts.counts(accounts.rows()); }, exclusive);
+    return {
+      accountsTab: accountsTab, categoriesTab: categoriesTab, accounts: accounts, store: store,
+      // `Transactions` alone proves nothing: Sheets ignores case, so it also finds the old `transactions`.
+      ready: function () { return accountsTab.complete() && categoriesTab.complete() && store.complete(); },
+      investments: ns.Investments.create(spreadsheet, formatDate, accountsTab.position),
+      refreshDropdowns: function (rows, positions, list) {
+        ns.Look.dropdowns(spreadsheet, store.position, ns.Categories.tree(list, []), rows, positions);
+      },
+      refresh: function () {
+        const rows = store.load();
+        const list = categoriesTab.load();
+        const used = rows.map(function (t) { return t.choice; });
+        ns.Look.dropdowns(spreadsheet, store.position, ns.Categories.tree(list, []), rows);
+        const dates = rows.map(function (t) { return t.bookingDate; }).filter(Boolean).sort();
+        const thisYear = Number(formatDate(new Date()).slice(0, 4));
+        ns.Look.overview(spreadsheet, ns.Categories.tree(list, used), {
+          firstYear: Number((dates[0] || String(thisYear)).slice(0, 4)), thisYear: thisYear,
+          transactionsAt: store.position, accountsAt: accountsTab.position
+        });
+      }
+    };
+  }
+
+  /**
+   * Runs one sync and lays out `Overview` again. Used by the menu and by the daily trigger, so both do the same.
+   * @param {Object} wired - Services from `services()`.
+   * @returns {Object} Outcome of `SyncAll.run`.
+   * @throws {Error} ConfigError before the upgrade to types and sub-categories.
+   */
+  function sync(wired) {
     const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+    const sheet = tabs(spreadsheet);
+    if (!sheet.ready()) throw ns.Errors.config('Run "Upgrade > 1. Add types and sub-categories" in the Bank Sync menu first');
+    const formatDate = ns.Gas.dateFormatter(ns.Config.TIMEZONE);
     const todayIso = function () { return formatDate(new Date()); };
     const startedAt = wired.nowMs();
     const env = providerEnv(function () { return startedAt + ns.Config.TRANSACTIONS.TIME_BUDGET_MS - wired.nowMs(); });
-    const store = transactionsStore(spreadsheet, formatDate);
-    return {
+    const outcome = ns.SyncAll.run({
       connections: ns.ProviderRegistry.connections(wired),
       isConnected: function (c) { return ns.ProviderRegistry.isConnected(c, wired); },
       providerFor: function (c) { return providerFor(c, wired, env); },
-      store: store,
-      rawWriter: ns.RawWriter.create(spreadsheet),
+      store: sheet.store,
+      accounts: sheet.accounts,
+      categories: sheet.categoriesTab.load,
+      investments: sheet.investments,
+      csvEnds: function () { return ns.CsvFolders.exportEnds(wired.props); },
       nowMs: wired.nowMs,
       todayIso: todayIso,
-      fx: fxService(spreadsheet, formatDate, todayIso),
-      owners: ns.AccountOwners.create(ns.AccountOwnersTab.create(spreadsheet)),
-      coverage: ns.DataCoverage.create({
-        tab: ns.DataCoverageTab.create(spreadsheet, formatDate),
-        owners: ns.AccountOwnersTab.create(spreadsheet),
-        store: store,
-        read: ns.DataCoverage.readStore(wired.props),
-        csvCoverage: function () { return ns.CsvFolders.exportEnds(wired.props); },
-        todayIso: todayIso
-      })
-    };
+      fx: fxService(todayIso)
+    });
+    ns.Look.transactions(spreadsheet, sheet.store.position);
+    ns.Look.smallTabs(spreadsheet);
+    sheet.refresh();
+    ns.Look.investments(spreadsheet);
+    return outcome;
   }
 
   /**
@@ -134,9 +171,7 @@
       triggers: ns.Gas.triggers(),
       lastRun: ns.LastRun.create(wired.props),
       sync: function () {
-        return ns.Lock.run(LockService, ns.Config.TRANSACTIONS.LOCK_WAIT_MS, function () {
-          return ns.SyncAll.run(syncAllDeps(wired));
-        });
+        return ns.Lock.run(LockService, ns.Config.TRANSACTIONS.LOCK_WAIT_MS, function () { return sync(wired); });
       },
       consents: function () { return ns.ProviderRegistry.consents(wired); },
       send: ns.Gas.mailOwner(),
@@ -158,9 +193,9 @@
     const startedAt = wired.nowMs();
     const msLeft = function () { return startedAt + ns.Config.TRADING212.EXPORT_BUDGET_MS - wired.nowMs(); };
     let rows = null;
-    /** Oldest stored booking date of a connection's rows (all three tabs, read once per run), or ''. */
+    /** Oldest stored booking date of a connection's rows (read once per run), or ''. */
     const firstDate = function (c) {
-      if (!rows) rows = transactionsStore(SpreadsheetApp.getActiveSpreadsheet(), formatDate).load();
+      if (!rows) rows = tabs(SpreadsheetApp.getActiveSpreadsheet()).store.load();
       return ns.T212Export.oldestDate(rows, c.key);
     };
     return {
@@ -196,7 +231,7 @@
   }
 
   ns.Container = {
-    services: services, providerFor: providerFor, fxService: fxService,
-    syncAllDeps: syncAllDeps, autoSyncDeps: autoSyncDeps, exportDeps: exportDeps, pluxeeConnect: pluxeeConnect
+    services: services, providerFor: providerFor, fxService: fxService, tabs: tabs, sync: sync,
+    autoSyncDeps: autoSyncDeps, exportDeps: exportDeps, pluxeeConnect: pluxeeConnect
   };
 })(globalThis.BankSync);

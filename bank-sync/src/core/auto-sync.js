@@ -169,7 +169,7 @@
     const A = ns.Config.AUTOMATION;
     const on = ns.Schedule.isOn(triggers, A.DAILY_HANDLER);
     const monthly = ns.Schedule.isOn(triggers, A.REPORT_REQUEST_HANDLER);
-    return ['Daily sync: ' + (on
+    return ['Daily update: ' + (on
       ? 'on, ' + scheduleText()
       : 'off (Enable daily sync to turn it on; consent warnings are emailed by it)'),
     'Monthly Trading 212 report: ' + (monthly ? 'on, requested ' + reportScheduleText() + ', saved about ' +

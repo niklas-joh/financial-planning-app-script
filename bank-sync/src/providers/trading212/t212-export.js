@@ -1,7 +1,7 @@
 /**
  * @fileoverview Trading 212 report export: asks the API for a CSV report (`POST /equity/history/exports`),
  * checks the reports list until it is finished, downloads it and saves it to the holder's exports folder
- * (`CSV_FOLDER_T212_<HOLDER>`). That folder is also a CSV folder, so the next Sync all or *Import CSV files*
+ * (`CSV_FOLDER_T212_<HOLDER>`). That folder is also a CSV folder, so the next *Update now*
  * applies the report's details like a report uploaded by hand. A report is built in the background, so
  * the request and the download run in separate executions: the request schedules a check after a few
  * minutes, and a check that finds the report unfinished schedules the next, up to a limit. The state per
@@ -341,7 +341,7 @@
     return results.map(function (r) {
       return r.connection + ': ' + (r.status === 'requested'
         ? 'report requested for ' + r.from + ' to ' + r.to + '. It is saved to the exports folder in about ' +
-          Math.round(A.REPORT_FETCH_AFTER_MS / 60000) + ' minutes; then Import CSV files applies it (the daily sync does too).'
+          Math.round(A.REPORT_FETCH_AFTER_MS / 60000) + ' minutes; then Update now applies it (the daily update does too).'
         : r.status);
     }).join('\n');
   }

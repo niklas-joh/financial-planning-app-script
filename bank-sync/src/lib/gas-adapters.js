@@ -63,7 +63,7 @@
     },
 
     /**
-     * One Drive folder (the only DriveApp use; needs `drive`): its files, and saving a new CSV file in it
+     * One Drive folder (needs `drive`): its files, and saving a new CSV file in it
      * (the Trading 212 report export). Nothing is ever changed, moved or deleted. Google Docs formats are
      * left out of the files: a CSV converted to a Sheet on upload has no CSV content to read.
      * @param {string} id - Folder id.
@@ -92,6 +92,15 @@
           return out;
         }
       };
+    },
+
+    /**
+     * Copies a Drive file next to the original (the one-time upgrade's safety copy).
+     * @param {string} id - File id.
+     * @param {string} name - Name of the copy.
+     */
+    copyFile: function (id, name) {
+      DriveApp.getFileById(id).makeCopy(name);
     },
 
     /** @returns {Object} Script cache service. */

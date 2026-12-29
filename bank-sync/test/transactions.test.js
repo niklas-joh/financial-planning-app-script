@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const BS = require('./load');
-const { fakeSheetBook } = require('./fake-sheet');
+const { fourTabs } = require('./four-tabs');
 
 const raw = (o) => ({
   entry_reference: 'e1', status: 'BOOK', booking_date: '2026-01-10', value_date: '2026-01-10',
@@ -152,67 +152,6 @@ test('client.getTransactions builds the query and omits undefined parameters', (
   assert.ok(url.endsWith('/accounts/u%201/transactions?date_from=2026-01-01&continuation_key=k%2F1'));
 });
 
-test('store round-trips rows, forces text format on text columns, tolerates Date cells', () => {
-  const book = fakeSheetBook();
-  const store = BS.TransactionsStore.create(book, (d) => d.toISOString().slice(0, 10));
-  assert.deepStrictEqual(store.load(), []);
-  const rows = [tx({ transactionId: '007', description: '=SUM(A1)', amountEur: -0.5, fxRate: 0.1 })];
-  assert.strictEqual(store.save(rows), 1);
-  // A row without a category reads back with an empty one.
-  assert.deepStrictEqual(store.load(), rows.map((r) => ({ ...r, category: '', counterpartyAccount: '', counterpartyBank: '', reference: '', classification: '', owner: '' })));
-  store.save([{ ...rows[0], category: 'GROCERIES' }]);
-  assert.strictEqual(store.load()[0].category, 'GROCERIES');
-  const sheet = book.sheets.transactions;
-  assert.strictEqual(sheet.frozen, 1);
-  const textCols = sheet.formats.map((f) => f[0]);
-  const keys = BS.TransactionsStore.COLUMNS.map((c) => c.key);
-  assert.ok(textCols.includes(keys.indexOf('description') + 1));
-  assert.ok(textCols.includes(keys.indexOf('transactionId') + 1));
-  assert.ok(!textCols.includes(keys.indexOf('amount') + 1));
-  sheet.grid[1][keys.indexOf('bookingDate')] = new Date('2026-01-10T00:00:00Z');
-  assert.strictEqual(store.load()[0].bookingDate, '2026-01-10');
-});
-
-test('store: save never clears the whole tab, trims leftovers, keeps columns to the right', () => {
-  const book = fakeSheetBook();
-  const store = BS.TransactionsStore.create(book, (d) => d.toISOString().slice(0, 10));
-  store.save([tx({ transactionId: 'a' }), tx({ transactionId: 'b' }), tx({ transactionId: 'c' })]);
-  const sheet = book.sheets.transactions;
-  sheet.grid[1][BS.TransactionsStore.COLUMNS.length] = 'my note';
-  store.save([tx({ transactionId: 'a' })]);
-  assert.strictEqual(sheet.grid.length, 2);
-  assert.strictEqual(sheet.grid[1][BS.TransactionsStore.COLUMNS.length], 'my note');
-  assert.deepStrictEqual(sheet.cleared[0].slice(0, 3), [3, 1, 2]);
-  assert.strictEqual(store.load().length, 1);
-});
-
-test('store: load fails loudly when the header was changed', () => {
-  const book = fakeSheetBook();
-  const store = BS.TransactionsStore.create(book, (d) => d.toISOString().slice(0, 10));
-  store.save([tx({ transactionId: 'a' })]);
-  const keys = BS.TransactionsStore.COLUMNS.map((c) => c.key);
-  book.sheets.transactions.grid[0][keys.indexOf('accountId')] = 'renamed';
-  assert.throws(() => store.load(), /accountId/);
-});
-
-test('store: an older tab without the label or category columns, or with reordered columns, still loads', () => {
-  const keys = BS.TransactionsStore.COLUMNS.map((c) => c.key);
-  const added = ['category', 'counterpartyAccount', 'counterpartyBank', 'reference', 'classification', 'owner'];
-  const legacyKeys = keys.filter((k) => !['bank', 'connection', 'holderName', 'accountName', 'ibanMasked'].concat(added).includes(k));
-  const row = tx({ transactionId: 'a', amount: -2, category: '', counterpartyAccount: '', counterpartyBank: '', reference: '', classification: '', owner: '' });
-  const cells = (order) => order.map((k) => (row[k] === null ? '' : row[k]));
-  const book = fakeSheetBook();
-  const sheet = book.insertSheet('transactions');
-  sheet.grid = [legacyKeys, cells(legacyKeys)];
-  const store = BS.TransactionsStore.create(book, (d) => d.toISOString());
-  assert.deepStrictEqual(store.load(), [row]);
-  const reversed = legacyKeys.slice().reverse();
-  sheet.grid = [reversed, cells(reversed)];
-  assert.deepStrictEqual(store.load(), [row]);
-  store.save([row]);
-  assert.deepStrictEqual(sheet.grid[0].slice(0, keys.length), keys);
-});
-
 function syncDeps(over) {
   const saves = [];
   let rows = [];
@@ -300,13 +239,10 @@ test('merge: a row whose keys come in another order than the stored copy is not 
   const account = BS.T212Normalize.account({ id: 7, currency: 'EUR' }, conn);
   const labels = BS.AccountLabels.lookup([account]);
   const fetched = () => {
-    const t = BS.AccountLabels.stamp(BS.T212Normalize.cashMovement(
-      { type: 'DEPOSIT', amount: 5, currency: 'EUR', dateTime: '2026-10-20T10:00:00Z', reference: 'r1' }, '7', (iso) => iso.slice(0, 10)), labels);
-    delete t.apiFields;
-    return t;
+    return BS.TransactionsTab.stored(BS.AccountLabels.stamp(BS.T212Normalize.cashMovement(
+      { type: 'DEPOSIT', amount: 5, currency: 'EUR', dateTime: '2026-10-20T10:00:00Z', reference: 'r1' }, '7', (iso) => iso.slice(0, 10)), labels));
   };
-  const book = fakeSheetBook();
-  const store = BS.TransactionsStore.create(book, (d) => d.toISOString().slice(0, 10));
+  const { store } = fourTabs();
   const range = [{ accountId: '7', from: '2026-10-01', to: '2026-10-25' }];
   store.save(BS.TxnMerge.merge(store.load(), [fetched()], range).rows);
   const again = BS.TxnMerge.merge(store.load(), [fetched()], range);

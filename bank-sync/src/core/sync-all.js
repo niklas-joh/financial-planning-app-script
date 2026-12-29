@@ -1,11 +1,8 @@
 /**
- * @fileoverview Syncs every configured connection in turn: raw accounts, balances and
- * (for providers that hold investments) holdings, then transactions; then adds the details
- * some providers give for other providers' rows (e.g. card merchants from a CSV report); then converts
- * balances and holdings (latest rate) and the stored
- * transactions that have no EUR amount yet (booking-date rate) to EUR, fetching rates once for the whole run.
- * One connection failing (e.g. a lapsed consent) never stops the others, and the
- * time budget is shared.
+ * @fileoverview One sync: reads every connection in turn (balances, then transactions), adds the details some sources
+ * give for other sources' rows (card merchants from a CSV report), converts to EUR, fills the categories and brings
+ * `Accounts` up to date. One connection failing (e.g. a lapsed consent) never stops the others, and the time budget is
+ * shared.
  */
 (function (ns) {
   /**
@@ -13,21 +10,15 @@
    * @property {Array<import('./config.js').ConnectionConfig>} connections - What to sync.
    * @property {function(import('./config.js').ConnectionConfig): boolean} isConnected - Whether a session exists.
    * @property {function(import('./config.js').ConnectionConfig): import('../providers/bank-provider.js').BankProvider} providerFor
-   * @property {{load: function(): Array<Object>, save: function(Array<Object>): number,
-   *   moved: (function(): Object<string,number>|undefined)}} store - Transactions store (the routed store over the
-   *   three transaction tabs; `moved` counts rows moved between them).
-   * @property {{writeTable: function(string, Array<Object>, Array<Object>, Array<string>=): number}} rawWriter - Raw tab writer.
+   * @property {{load: function(): Array<Object>, save: function(Array<Object>): number}} store - The `Transactions` tab.
+   * @property {Object} accounts - The accounts for this run (`Accounts.create`).
+   * @property {function(): Array<{type: string, category: string, sub: string}>} [categories] - The `Categories` list.
+   * @property {{save: function(import('../sheets/investments.js').Reading): void}} [investments] - The `Investments` tab.
+   * @property {function(): Object<string, string>} csvEnds - End of the newest export per CSV account id.
    * @property {function(): number} nowMs - Clock.
    * @property {function(): string} todayIso - Today's date in the configured time zone.
    * @property {{convertTransactions: function(Array<Object>): Object, convertBalances: function(Array<Object>): Object}} [fx]
    *   FX service for this run; without it the EUR columns are left as they are.
-   * @property {boolean} [fullHistory] - Re-read everything already stored: every account's details now and each
-   *   account's transactions from its oldest stored row (see `TxnSync`). Used by *Re-process stored rows*.
-   * @property {{assign: function(Array<Object>, import('./config.js').ConnectionConfig): Array<Object>,
-   *   save: function(): import('./account-owners.js').OwnersOutcome}} [owners] - Account owners for this run
-   *   (`AccountOwners.create`); without it rows keep the owner they have.
-   * @property {{update: function(Array<Object>): import('./data-coverage.js').CoverageOutcome}} [coverage] - The
-   *   `data_coverage` tab (`DataCoverage.create`), rewritten at the end of the run; without it the tab is left as it is.
    */
 
   /**
@@ -36,7 +27,6 @@
    * @property {number} missing - Transactions still without a rate.
    * @property {number} waiting - Transactions dated today whose rate is not published yet.
    * @property {number} balancesMissing - Fresh balances without a rate.
-   * @property {number} holdingsMissing - Fresh holdings without a rate.
    * @property {Array<string>} failed - Redacted per-currency fetch errors.
    * @property {string} [error] - Redacted message if the FX step itself failed.
    */
@@ -55,21 +45,48 @@
    * @param {SyncAllDeps} deps - Services.
    * @param {number} budgetMs - Time left for it.
    * @param {number} startedAt - When the whole run started (epoch ms).
-   * @returns {{data: import('./raw-sync.js').RawData, transactions: Object,
+   * @returns {{accounts: Array<Object>, balances: Array<Object>, transactions: Object, holdings: ?Array<Object>,
    *   enrichments: Array<import('./txn-merge.js').Enrichment>}} What was read and the counts.
+   * @throws {Error} Any provider error; TimeBudget when the time is up before every balance was read.
    */
   function syncOne(connection, deps, budgetMs, startedAt) {
     const provider = deps.providerFor(connection);
     const outOfTime = function () { return deps.nowMs() - startedAt > ns.Config.TRANSACTIONS.TIME_BUDGET_MS; };
-    const listed = provider.listAccounts({ outOfTime: outOfTime, refreshDetails: Boolean(deps.fullHistory) });
-    const accounts = deps.owners ? deps.owners.assign(listed, connection) : listed;
-    const data = ns.RawSync.collect(provider, accounts, outOfTime);
+    const accounts = deps.accounts.assign(provider.listAccounts({ outOfTime: outOfTime }), connection);
+    const balances = accounts.reduce(function (all, account) {
+      if (outOfTime()) throw ns.Errors.create('TimeBudget', 'Time budget reached while reading balances');
+      return all.concat(provider.getBalances(account.accountId));
+    }, []);
     const transactions = ns.TxnSync.run({
-      provider: provider, accounts: accounts, store: deps.store,
-      nowMs: deps.nowMs, todayIso: deps.todayIso, budgetMs: budgetMs, fullHistory: deps.fullHistory
+      provider: provider, accounts: accounts, store: deps.store, nowMs: deps.nowMs, todayIso: deps.todayIso, budgetMs: budgetMs
     });
     const enrichments = typeof provider.getEnrichments === 'function' ? provider.getEnrichments() : [];
-    return { data: data, transactions: transactions, enrichments: enrichments };
+    // Read last: a source without holdings, or no time left, must not cost the transactions.
+    const holdings = typeof provider.getHoldings === 'function' && deps.investments && !outOfTime()
+      ? accounts.reduce(function (all, account) { return all.concat(provider.getHoldings(account.accountId)); }, []) : null;
+    return { accounts: accounts, balances: balances, transactions: transactions, holdings: holdings, enrichments: enrichments };
+  }
+
+  /**
+   * Writes the holdings and today's value to `Investments`. Skipped when an investment account was not read completely,
+   * so its history never shows a drop that did not happen. A failure is reported, never thrown.
+   * @param {Array<Object>} holdings - Open positions of every account.
+   * @param {Array<Object>} balances - Converted balances.
+   * @param {SyncAllDeps} deps - Services.
+   * @returns {?{error: string}} The failure, if any.
+   */
+  function keepInvestments(holdings, balances, deps) {
+    try {
+      const converted = deps.fx ? deps.fx.convertBalances(holdings).rows : holdings;
+      const value = function (kind) {
+        return balances.filter(function (b) { return b.valueKind === kind; }).reduce(function (sum, b) { return sum + b.amountEur; }, 0);
+      };
+      if (converted.concat(balances.filter(function (b) { return b.valueKind; })).some(function (x) { return typeof x.amountEur !== 'number'; })) return null;
+      deps.investments.save({ holdings: converted, today: deps.todayIso(), total: value('total'), investments: value('investments') });
+      return null;
+    } catch (e) {
+      return { error: ns.Redact.text(e.name + ': ' + e.message) };
+    }
   }
 
   /**
@@ -93,24 +110,34 @@
   }
 
   /**
+   * Fills the categories and puts the lines in reading order, as one last write.
+   * @param {SyncAllDeps} deps - Services.
+   * @returns {{toSort: number}} How many lines have no category.
+   */
+  function sortOut(deps) {
+    const rows = deps.store.load().filter(ns.Accounts.keeps);
+    const done = ns.Categorise.run(ns.TxnMerge.sortRows(rows), Object.assign({ categories: deps.categories && deps.categories() },
+      ns.Accounts.context(deps.accounts.rows())));
+    deps.store.save(ns.Categorise.forReading(done.rows));
+    return { toSort: done.rows.filter(function (t) { return !ns.Categories.isSorted(t.choice); }).length };
+  }
+
+  /**
    * Runs the sync for all connections.
    * @param {SyncAllDeps} deps - Injected services.
-   * @returns {{results: Array<ConnectionResult>, raw: ?Object, details: ?Object, fx: ?FxOutcome,
-   *   moved: ?Object<string,number>, owners: ?import('./account-owners.js').OwnersOutcome,
-   *   coverage: ?import('./data-coverage.js').CoverageOutcome}} Per-connection outcome,
-   *   the row counts from `RawSync.write` (null if no connection could be read), the details applied (null if none
-   *   were read), the EUR conversion counts (null without `deps.fx`), the rows moved into each tab (null for a store
-   *   that does not route), the accounts added to or missing an owner (null without `deps.owners`) and the
-   *   accounts whose data needs updating (null without `deps.coverage`). No transaction content.
+   * @returns {{results: Array<ConnectionResult>, details: ?Object, fx: ?FxOutcome, toSort: number,
+   *   accounts: {due: Array<{name: string, action: string}>, error: (string|undefined)}, investments: ?{error: string}}} Per-connection outcome, the
+   *   details applied (null if none were read), the EUR conversion counts (null without `deps.fx`), the lines without
+   *   a category, and the accounts that need something. No transaction content.
    */
   function run(deps) {
     const cfg = ns.Config.TRANSACTIONS;
     const startedAt = deps.nowMs();
-    const collected = { accounts: [], balances: [], transactions: [], holdings: [], holdingConnections: [] };
-    const refreshed = [];
-    /** Accounts of connections whose transactions were read to today (for `deps.coverage`). */
-    let readToToday = [];
+    let balances = [];
     let enrichments = [];
+    let readIds = [];
+    let holdings = null;
+    let missed = false;
 
     const results = deps.connections.map(function (connection) {
       const result = { connection: connection.key, status: 'ok' };
@@ -122,18 +149,11 @@
       } else {
         try {
           const done = syncOne(connection, deps, left, startedAt);
-          collected.accounts = collected.accounts.concat(done.data.accounts);
-          collected.balances = collected.balances.concat(done.data.balances);
-          collected.transactions = collected.transactions.concat(done.transactions.rawRows);
-          if (done.data.holdings) {
-            collected.holdings = collected.holdings.concat(done.data.holdings);
-            collected.holdingConnections.push(connection.key);
-          }
+          balances = balances.concat(done.balances);
           enrichments = enrichments.concat(done.enrichments);
-          result.transactions = Object.assign({}, done.transactions);
-          delete result.transactions.rawRows;
-          refreshed.push(connection.key);
-          if (done.transactions.complete) readToToday = readToToday.concat(done.data.accounts);
+          result.transactions = done.transactions;
+          if (done.holdings) holdings = (holdings || []).concat(done.holdings);
+          if (done.transactions.complete) readIds = readIds.concat(done.accounts.map(function (a) { return a.accountId; }));
         } catch (e) {
           if (e.name === 'TimeBudget') {
             result.status = 'skipped: time budget';
@@ -143,44 +163,36 @@
           }
         }
       }
+      if (result.status !== 'ok' && connection.provider === ns.Config.TRADING212.PROVIDER_ID) missed = true;
       return result;
     });
 
-    const fx = deps.fx ? { changed: 0, missing: 0, waiting: 0, balancesMissing: 0, holdingsMissing: 0, failed: [] } : null;
-    if (fx && refreshed.length) {
-      guardFx(fx, function () {
-        const converted = deps.fx.convertBalances(collected.balances);
-        collected.balances = converted.rows;
-        fx.balancesMissing = converted.missing;
-        fx.failed = converted.failed;
-        if (!collected.holdings.length) return;
-        const holdings = deps.fx.convertBalances(collected.holdings);
-        collected.holdings = holdings.rows;
-        fx.holdingsMissing = holdings.missing;
-        fx.failed = holdings.failed;
-      });
-    }
-    const raw = refreshed.length ? ns.RawSync.write(deps.rawWriter, collected, refreshed, deps.todayIso()) : null;
     const details = applyEnrichments(enrichments, deps);
+    const fx = deps.fx ? { changed: 0, missing: 0, waiting: 0, balancesMissing: 0, failed: [] } : null;
     if (fx) {
       guardFx(fx, function () {
-        const converted = deps.fx.convertTransactions(deps.store.load());
-        if (converted.changed) deps.store.save(converted.rows);
-        fx.changed = converted.changed;
-        fx.missing = converted.missing;
-        fx.waiting = converted.waiting;
-        fx.failed = converted.failed;
+        const converted = deps.fx.convertBalances(balances);
+        balances = converted.rows;
+        fx.balancesMissing = converted.missing;
+        const rows = deps.fx.convertTransactions(deps.store.load());
+        if (rows.changed) deps.store.save(rows.rows);
+        fx.changed = rows.changed;
+        fx.missing = rows.missing;
+        fx.waiting = rows.waiting;
+        fx.failed = rows.failed;
       });
     }
-    const moved = typeof deps.store.moved === 'function' ? deps.store.moved() : null;
-    const owners = deps.owners ? deps.owners.save() : null;
-    const coverage = deps.coverage ? deps.coverage.update(readToToday) : null;
-    return { results: results, raw: raw, details: details, fx: fx, moved: moved, owners: owners, coverage: coverage };
+    const sorted = sortOut(deps);
+    const accounts = deps.accounts.update({
+      balances: balances, readIds: readIds, csvEnds: deps.csvEnds(), transactions: deps.store.load(), today: deps.todayIso()
+    });
+    const investments = holdings && !missed ? keepInvestments(holdings, balances, deps) : null;
+    return { results: results, details: details, fx: fx, toSort: sorted.toSort, accounts: accounts, investments: investments };
   }
 
   /**
-   * Runs one FX step so that a failure (e.g. the Rates tab cannot be written) is reported
-   * instead of stopping the sync; the EUR columns are then simply left as they were.
+   * Runs the FX step so that a failure is reported instead of stopping the sync; the EUR columns are then left as
+   * they were.
    * @param {FxOutcome} fx - Outcome to record the error on.
    * @param {function(): void} step - The step.
    */
@@ -193,121 +205,60 @@
   }
 
   /**
-   * @param {ConnectionResult} r - One connection's result (status 'ok').
-   * @returns {Array<string>} What to say besides its counts: date windows the source did not serve, an unfinished run.
-   */
-  function connectionNotes(r) {
-    const t = r.transactions;
-    return (t.unavailable ? [t.unavailable + ' date windows not served by the source'] : [])
-      .concat(t.complete ? [] : ['time budget reached; run again to continue']);
-  }
-
-  /**
    * @typedef {Object} SummaryLine
    * @property {string} text - The line.
    * @property {boolean} [error] - True when it reports a failure.
    */
 
   /**
-   * The summary lines after the connections: raw tabs, report details, EUR conversion, moved rows, owners.
+   * What to say after the connections: only what the owner can act on, and failures.
    * @param {Object} outcome - From `run`.
    * @returns {Array<SummaryLine>} Lines (counts and account names only).
    */
   function stepLines(outcome) {
-    const lines = [];
-    const raw = outcome.raw;
-    if (raw) lines.push({ text: 'Raw tabs: ' + raw.accounts + ' accounts, ' + raw.balances + ' balances, ' + raw.transactions + ' transactions' +
-      (raw.holdings === undefined ? '' : ', ' + raw.holdings + ' holdings') +
-      (raw.dailyValues === undefined ? '' : ', ' + raw.dailyValues + ' daily values') + '.' });
-    const details = outcome.details;
-    if (details) {
-      lines.push({ text: 'Details from reports: ' + details.enriched + ' transactions updated (' + details.read + ' read).' +
-        (details.error ? ' Failed (' + details.error + ')' : ''), error: !!details.error });
-    }
+    const lines = [{ text: 'Lines to sort: ' + (outcome.toSort || 'none') }];
+    if (outcome.details && outcome.details.error) lines.push({ text: 'Card details could not be added (' + outcome.details.error + ')', error: true });
     const fx = outcome.fx;
     if (fx) {
-      lines.push({ text: 'EUR conversion: ' + fx.changed + ' transactions converted' +
-        (fx.missing ? ', ' + fx.missing + ' without a rate' : '') +
-        (fx.waiting ? ', ' + fx.waiting + " waiting for today's rate" : '') +
-        (fx.balancesMissing ? ', ' + fx.balancesMissing + ' balances without a rate' : '') +
-        (fx.holdingsMissing ? ', ' + fx.holdingsMissing + ' holdings without a rate' : '') + '.' });
+      if (fx.missing) lines.push({ text: 'Without an exchange rate: ' + fx.missing + ' transactions' });
       fx.failed.forEach(function (f) { lines.push({ text: 'Rates unavailable for ' + f, error: true }); });
       if (fx.error) lines.push({ text: 'EUR conversion failed (' + fx.error + ')', error: true });
     }
-    const moved = ns.TxnRouting.movedText(outcome.moved);
-    if (moved) lines.push({ text: 'Moved between tabs: ' + moved + '.' });
-    const owners = ns.AccountOwners.summaryLine(outcome.owners || null);
-    if (owners) lines.push({ text: owners, error: !!(outcome.owners && outcome.owners.error) });
+    if (outcome.accounts && outcome.accounts.error) lines.push({ text: 'Accounts could not be updated (' + outcome.accounts.error + ')', error: true });
+    if (outcome.investments) lines.push({ text: 'Investments could not be updated (' + outcome.investments.error + ')', error: true });
     return lines;
   }
 
   /**
-   * Turns a run into the text shown to the user. Counts and account names only, no transaction content.
-   * @param {{results: Array<ConnectionResult>, raw: ?Object, details: ?Object, fx: ?FxOutcome,
-   *   moved: (?Object<string,number>|undefined), owners: (?import('./account-owners.js').OwnersOutcome|undefined),
-   *   coverage: (?import('./data-coverage.js').CoverageOutcome|undefined)}} outcome
-   *   - From `run`.
-   * @returns {string} Multi-line summary.
-   */
-  function summarize(outcome) {
-    const lines = outcome.results.map(function (r) {
-      if (r.status === 'ok') {
-        const t = r.transactions;
-        return r.connection + ': ' + t.added + ' added, ' + t.updated + ' updated, ' + t.removed + ' pending removed' +
-          connectionNotes(r).map(function (note) { return ', ' + note; }).join('');
-      }
-      return r.connection + ': ' + r.status + (r.error ? ' (' + r.error + ')' : '');
-    }).concat(stepLines(outcome).map(function (l) { return l.text; }));
-    const coverage = ns.DataCoverage.summaryLine(outcome.coverage || null);
-    if (coverage) lines.push(coverage);
-    return lines.join('\n');
-  }
-
-  /**
-   * The same run as `summarize`, as a view for the summary window (`SummaryView.render`): a headline, the
-   * connections as a table, the other steps, and the accounts to update as a list.
+   * The run as a view for the summary window (`SummaryView.render`).
    * @param {Object} outcome - From `run`.
-   * @param {Array<string>} [extraLines] - Lines to show below (e.g. the CSV folders).
-   * @param {string} [what] - What ran, for the headline; 'Sync' by default.
    * @returns {import('./summary-view.js').View} View (counts and account names only).
    */
-  function view(outcome, extraLines, what) {
-    const name = what || 'Sync';
+  function view(outcome) {
     const ok = outcome.results.filter(function (r) { return r.status === 'ok'; });
-    const coverage = outcome.coverage || null;
-    const due = (coverage && !coverage.error && coverage.dueItems) || [];
-    const lines = stepLines(outcome);
-    const coverageLine = ns.DataCoverage.summaryLine(coverage);
-    if (coverageLine && !due.length) lines.push({ text: coverageLine, error: !!coverage.error });
     const failed = outcome.results.length - ok.length;
-    const unfinished = ok.filter(function (r) { return !r.transactions.complete; }).length;
+    const lines = stepLines(outcome);
+    const unfinished = ok.some(function (r) { return !r.transactions.complete; });
     const added = ok.reduce(function (sum, r) { return sum + r.transactions.added; }, 0);
     const problems = failed || lines.some(function (l) { return l.error; });
-    const text = name + (problems ? ' finished with problems' : unfinished ? ' not finished, run it again to continue' : ' finished') +
-      ': ' + added + (added === 1 ? ' new transaction' : ' new transactions') +
-      (failed ? ', ' + failed + (failed === 1 ? ' connection' : ' connections') + ' not read' : '') +
-      (due.length ? ', ' + due.length + (due.length === 1 ? ' account' : ' accounts') + ' to update' : '');
-    const max = ns.Config.COVERAGE.MAX_LISTED;
+    const due = (outcome.accounts && outcome.accounts.due) || [];
     return {
-      headline: { tone: problems ? 'error' : unfinished || due.length ? 'warn' : 'ok', text: text },
+      headline: {
+        tone: problems ? 'error' : unfinished || due.length ? 'warn' : 'ok',
+        text: (problems ? 'Finished with problems' : unfinished ? 'Not finished, run it again to continue' : 'Up to date') + ': ' +
+          added + (added === 1 ? ' new transaction' : ' new transactions')
+      },
       table: {
-        title: 'Connections',
-        columns: ['Connection', 'Added', 'Updated', 'Pending removed'],
+        title: 'What was read', columns: ['Source', 'New', 'Changed'],
         rows: outcome.results.map(function (r) {
           if (r.status !== 'ok') return { name: r.connection, error: r.status + (r.error ? ' (' + r.error + ')' : '') };
-          const t = r.transactions;
-          return { name: r.connection, counts: [t.added, t.updated, t.removed], note: connectionNotes(r).join('; ') };
+          return { name: r.connection, counts: [r.transactions.added, r.transactions.updated], note: r.transactions.complete ? undefined : 'run again to continue' };
         })
       },
       lines: lines,
-      list: due.length ? {
-        title: due.length + (due.length === 1 ? ' account needs' : ' accounts need') + ' an update (see ' + ns.Config.TABS.DATA_COVERAGE + ')',
-        items: due.slice(0, max),
-        more: Math.max(0, due.length - max)
-      } : null,
-      extra: extraLines || []
+      list: due.length ? { title: 'To do on Accounts', items: due, more: 0 } : null
     };
   }
 
-  ns.SyncAll = { run: run, summarize: summarize, view: view };
+  ns.SyncAll = { run: run, view: view };
 })(globalThis.BankSync);

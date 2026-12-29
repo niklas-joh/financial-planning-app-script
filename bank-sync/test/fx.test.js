@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const BS = require('./load');
-const { fakeSheetBook } = require('./fake-sheet');
+const { fourTabs } = require('./four-tabs');
 
 // Fake rates (units per 1 EUR). 2026-04-03 (Good Friday) and 2026-04-06 (Easter Monday) have no ECB rate.
 const SEK = [
@@ -177,23 +177,9 @@ test('frankfurter: asks for ECB rates in one call and validates the answer', () 
   assert.throws(() => bad([{ date: '2026-04-07', base: 'EUR', quote: 'SEK', rate: 0 }]), { name: 'DataError' });
 });
 
-test('rates store: round-trips through the tab, newest first, dates kept as text', () => {
-  const book = fakeSheetBook();
-  const store = BS.RatesStore.create(book, (d) => d.toISOString().slice(0, 10));
-  assert.deepStrictEqual(store.load(), {});
-  store.save({ SEK, NOK: [{ date: '2026-04-02', rate: 11.5 }] });
-  const [header, ...rows] = book.sheets.rates.grid;
-  assert.deepStrictEqual(header, ['date', 'base', 'currency', 'rate', 'source']);
-  assert.deepStrictEqual(rows[0], ['2026-04-02', 'EUR', 'NOK', 11.5, 'ECB']);
-  assert.deepStrictEqual(rows[1], ['2026-04-07', 'EUR', 'SEK', 11.2, 'ECB']);
-  assert.ok(book.sheets.rates.formats.some(([col, f]) => col === 1 && f === '@'));
-  book.sheets.rates.grid[2][0] = new Date('2026-04-07T00:00:00Z');
-  assert.deepStrictEqual(store.load(), { NOK: [{ date: '2026-04-02', rate: 11.5 }], SEK });
-});
-
-test('sync all with fx: balances get EUR columns before the raw write, stored transactions are converted and saved', () => {
+test('sync all with fx: the balance on Accounts is in euros, stored transactions are converted and saved', () => {
   let rows = [txn({ transactionId: 'old', bookingDate: '2026-04-01', amount: 109 })];
-  const raw = {};
+  const sheet = fourTabs();
   const { fx } = service();
   const outcome = BS.SyncAll.run({
     connections: [{ key: 'bank-x', holder: 'x', bank: { aspspName: 'Bank' } }],
@@ -204,35 +190,36 @@ test('sync all with fx: balances get EUR columns before the raw write, stored tr
       getTransactions: () => []
     }),
     store: { load: () => rows, save: (r) => { rows = r; return r.length; } },
-    rawWriter: { writeTable: (tab, cols, r) => { raw[tab] = r; return r.length; } },
+    accounts: sheet.accounts,
+    csvEnds: () => ({}),
     nowMs: () => 0,
     todayIso: () => '2026-04-07',
     fx
   });
-  assert.deepStrictEqual([raw.raw_balances[0].amountEur, raw.raw_balances[0].fxRate], [100, 11.2]);
+  const [account] = sheet.accountsTab.load();
+  assert.deepStrictEqual([account.balance, account.balanceDate, account.upTo], [100, '2026-04-07', '2026-04-07']);
   assert.deepStrictEqual([rows[0].amountEur, rows[0].fxRateDate], [10, '2026-04-01']);
-  assert.deepStrictEqual(outcome.fx, { changed: 1, missing: 0, waiting: 0, balancesMissing: 0, holdingsMissing: 0, failed: [] });
-  assert.match(BS.SyncAll.summarize(outcome), /EUR conversion: 1 transactions converted\./);
-  assert.ok(BS.RawWriter.BALANCE_COLUMNS.some((c) => c.key === 'amountEur' && c.numeric));
+  assert.deepStrictEqual(outcome.fx, { changed: 1, missing: 0, waiting: 0, balancesMissing: 0, failed: [] });
 });
 
 test('sync all with fx: an FX failure is reported and the rest of the sync still lands', () => {
   let rows = [txn({})];
   const broken = { convertBalances: () => { throw new Error('boom'); }, convertTransactions: () => { throw new Error('boom'); } };
-  const raw = {};
+  const sheet = fourTabs();
   const outcome = BS.SyncAll.run({
     connections: [{ key: 'bank-x', holder: 'x', bank: { aspspName: 'Bank' } }],
     isConnected: () => true,
     providerFor: () => ({ listAccounts: () => [{ accountId: 'a1', connection: 'bank-x' }], getBalances: () => [], getTransactions: () => [] }),
     store: { load: () => rows, save: (r) => { rows = r; return r.length; } },
-    rawWriter: { writeTable: (tab, cols, r) => { raw[tab] = r; return r.length; } },
+    accounts: sheet.accounts,
+    csvEnds: () => ({}),
     nowMs: () => 0,
     todayIso: () => '2026-04-07',
     fx: broken
   });
   assert.strictEqual(outcome.results[0].status, 'ok');
-  assert.ok(raw.raw_accounts);
-  assert.match(BS.SyncAll.summarize(outcome), /EUR conversion failed \(Error: boom\)/);
+  assert.strictEqual(sheet.accountsTab.load().length, 1);
+  assert.ok(BS.SyncAll.view(outcome).lines.some((l) => l.error && /EUR conversion failed \(Error: boom\)/.test(l.text)));
 });
 
 test('fx service: if saving the rates fails, the range is fetched again next run', () => {

@@ -72,7 +72,7 @@ test('pluxee normalize: approved rows are booked card rows, declined ones droppe
     ['LUXa4', '2026-10-26', 'pending', -4.8, 'Bakery', 'DEBIT']
   ]);
   assert.ok(rows.every((t) => t.provider === 'pluxee' && t.classification === 'card' && t.currency === 'EUR'));
-  assert.strictEqual(BS.TxnRouting.tabFor(rows[0]), BS.Config.TABS.TRANSACTIONS);
+  assert.ok(rows.every(BS.Accounts.keeps));
   assert.throws(() => BS.PluxeeNormalize.transaction({ status: 'APPROVED', amount: money(1), date: '2026-10-01' }, 'LUX1', toLocalDate), /no id/);
 });
 

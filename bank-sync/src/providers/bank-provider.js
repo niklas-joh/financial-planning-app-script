@@ -18,8 +18,8 @@
    * @property {string} accountType - Provider account type (e.g. ISO cash account type).
    * @property {string} product - Provider product name, or ''.
    * @property {string} detailsAt - ISO date-time the full details were last read, or ''.
-   * @property {string} [owner] - Whose account it is (e.g. 'niklas', 'common'), from the `account_owners` tab; set by
-   *   Sync all (`AccountOwners`), never by the provider.
+   * @property {string} [owner] - Whose account it is (e.g. 'niklas', 'common'), from `Accounts`; set by
+   *   the sync (`Accounts.assign`), never by the provider.
    * @property {Object<string,*>} [apiFields] - Every API field, flattened; account numbers masked only when
    *   `MASK_ACCOUNT_NUMBERS` is on (raw tab).
    */
@@ -121,7 +121,7 @@
    * @property {function(Object): Object} authorize - Starts user authorization.
    * @property {function(Object=): Array<Account>} listAccounts - Optional `{outOfTime: function(): boolean,
    *   refreshDetails: boolean}`; `refreshDetails` asks a provider that keeps account details to read them again
-   *   now, however fresh they are (used by *Re-process stored rows*).
+   *   now, however fresh they are.
    * @property {function(string): Array<Balance>} getBalances
    * @property {function(string, Object): Array<Transaction>} getTransactions - `(accountId, {dateFrom, dateTo})`.
    * @property {number} [maxWindowDays] - Longest date range one `getTransactions` call takes (default

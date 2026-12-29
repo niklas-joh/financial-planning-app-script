@@ -7,6 +7,10 @@ function fakeSheetBook() {
     const s = { grid: [], formats: [], frozen: 0, cleared: [] };
     s.getLastRow = () => s.grid.length;
     s.getLastColumn = () => s.grid.reduce((w, r) => Math.max(w, r.length), 0);
+    s.getMaxRows = () => Math.max(1000, s.grid.length);
+    s.getMaxColumns = () => Math.max(26, s.getLastColumn());
+    s.insertRowsAfter = () => {};
+    s.insertColumnsAfter = () => {};
     s.clearContents = () => { throw new Error('whole-tab clear is not allowed'); };
     s.setFrozenRows = (n) => { s.frozen = n; };
     s.getRange = (row, col, rows, cols) => ({
