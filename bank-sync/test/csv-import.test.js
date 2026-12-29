@@ -501,8 +501,8 @@ test('csv t212 report: a card payment waits as "Not itemised" until the report n
   });
   const choices = () => Object.fromEntries(r.rows().map((t) => [t.transactionId, t.choice]));
   r.run();
-  assert.deepStrictEqual(choices(), { 'id-card-1': 'Not itemised', 'id-cashback-1': 'Not itemised', 'id-deposit-1': 'Not itemised' });
+  assert.deepStrictEqual(choices(), { 'id-card-1': BS.Categories.CARD_PAYMENT, 'id-cashback-1': BS.Categories.TRANSFER, 'id-deposit-1': BS.Categories.TRANSFER });
   files.push(file('report.csv', REPORT));
   r.run();
-  assert.deepStrictEqual(choices(), { 'id-card-1': 'Eating out', 'id-cashback-1': 'Other income', 'id-deposit-1': 'Transfer' });
+  assert.deepStrictEqual(choices(), { 'id-card-1': 'Wants/Pleasure|Eating out|', 'id-cashback-1': 'Income|Other|Cashback', 'id-deposit-1': BS.Categories.TRANSFER });
 });

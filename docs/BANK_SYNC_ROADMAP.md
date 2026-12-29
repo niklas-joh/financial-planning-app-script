@@ -6,8 +6,17 @@ SRP/DRY, JSDoc, provider abstraction, normalized models, FX design, idempotent
 imports, Node-testable pure logic). This file records what has been built, what was
 decided, and what comes next. Update it in the same PR that changes the state.
 
-Last updated: 2026-12-27 (four tabs, below). **Everything under "Status" and after it was written for the old tabs** and is kept for
+Last updated: 2026-12-29 (sub-categories, below). **Everything under "Status" and after it was written for the old tabs** and is kept for
 how the providers, ids and rate limits work; where it names a tab that no longer exists, `bank-sync/README.md` is right.
+
+## Sub-categories and own tabs (2026-12-29)
+
+After using the four tabs the owner asked for more depth and for his planning to stay separate:
+
+- One Category column became Type, Category and Sub-category, with his old names. `Overview` follows the `Categories` tab.
+- `Emergency Fund` and `Cash Flow Scenarios` stay, and read the new tabs. `Investments` is new: holdings and daily value again.
+- Property and loans are out of the total on `Overview`.
+- Not done yet: run the step on the live sheet; then remove `core/upgrade.js`, `core/planning-tabs.js` and `entry/upgrade-sheet.js`.
 
 ## Four tabs (2026-12-27)
 
@@ -18,8 +27,7 @@ The sheet had grown to 27 tabs, and the owner could not use it. It now has four:
   owner's choices on the rows. Checked on the live data by hiding known categories in turn: 98.7% of the filled ones were right
   (1,125 of 1,140; 13 left empty).
 - Categories went from 108 combinations to 21.
-- Not done yet: run the upgrade on the live sheet; then remove `core/upgrade.js` and `entry/upgrade-sheet.js`, and the `api.*` fields
-  and holdings the providers still build but nothing reads.
+- The upgrade ran on the live sheet on 2026-12-29. The providers still build `api.*` fields that nothing reads.
 
 ## Setup in one paragraph
 

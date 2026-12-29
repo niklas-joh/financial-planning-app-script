@@ -40,11 +40,11 @@ folder. The rules above about load order and `src/`-prefixed `filePushOrder`
 entries apply to it too. CI runs its tests in the `Tests (bank-sync)` job.
 Current state, phases and deploy rules: `docs/BANK_SYNC_ROADMAP.md` (read it first).
 
-The sheet has four tabs: `Overview`, `Transactions`, `Accounts`, `Categories`. Don't add tabs: new data goes on one of these or stays
-in the script. Layers: `src/core` decides (pure, tested in Node), `src/sheets` maps rows to tabs, `src/providers` reads sources,
+The sheet has `Overview`, `Transactions`, `Accounts`, `Categories` and `Investments`, and the owner's own `Emergency Fund` and
+`Cash Flow Scenarios`. Don't add tabs: new data goes on one of these or stays in the script. Layers: `src/core` decides (pure, tested in Node), `src/sheets` maps rows to tabs, `src/providers` reads sources,
 `src/lib/gas-*` and `src/entry` are the only files that touch Apps Script services.
 
-- The owner's choices live on the rows (`choice`, `onlyThis`, `setBy`, `chosenAt`). A sync must never overwrite a newer choice
+- The owner's choices live on the rows (`choice`, which is the cells Type, Category and Sub-category; `onlyThis`, `setBy`, `chosenAt`, `was`). A sync must never overwrite a newer choice
   (`TransactionsTab.save` re-reads them just before writing) or a row with `setBy` = `you`.
 - `onEdit` in `src/entry/edits.js` is a simple trigger: no services that need authorization, and well under 30 seconds.
 - Tests and fixtures use synthetic people, merchants and IBANs only; real names, merchants and amounts stay in the sheet.

@@ -1,27 +1,33 @@
 # Bank Sync
 
-Google Sheet with the household's money on four tabs. An Apps Script reads the banks (through
+Google Sheet with the household's money. An Apps Script reads the banks (through
 [Enable Banking](https://enablebanking.com)), [Trading 212](https://docs.trading212.com/api), the Pluxee lunch card and
 CSV exports in a Drive folder (BIL, Avanza), and fills in the categories. Independent of the legacy `src/` project in this repo.
 
-## The four tabs
+## The tabs
 
 | Tab | What it is for | What you change |
 |---|---|---|
-| `Overview` | Income, essentials, wants, not sorted and saved, per month and year; what you own today | Year and Month |
-| `Transactions` | One line per transaction. Lines to sort are on top, a merchant's lines together | Category, "Only this one" |
+| `Overview` | Income, essentials, wants, not sorted, left over and savings, per month and year; the money you can use today | Year, Month, sub-categories Show or Hide |
+| `Transactions` | One line per transaction. Lines to sort are on top, a merchant's lines together | Type, Category, Sub-category, "Only this one" |
 | `Accounts` | One line per account: balance, how far its transactions reach, what to do next | Include, Owner, Kind, typed balances |
-| `Categories` | The category list, each in a group | Add, rename or remove a line |
+| `Categories` | One line per type, category and sub-category | Add, rename or remove a line |
+| `Investments` | Value of every investment and pension account, the Trading 212 holdings, and their value per day | Nothing |
+| `Emergency Fund`, `Cash Flow Scenarios` | Your own planning, apart from the running totals. They read `Transactions` and `Accounts` | Their input cells |
 
 *Bank Sync > Update now* reads everything; the daily update does the same every morning.
 
 ### How numbers are counted
 
-- Saved = income minus essentials, wants and not sorted. One-offs, such as buying a house, are shown apart.
+- The types are fixed, because `Overview` counts by them: Income, Essentials, Wants/Pleasure, Savings, One-offs, Transfer and
+  Not itemised. Categories and sub-categories are yours.
+- Left over = income minus essentials, wants and not sorted. One-offs, such as buying a house, are shown apart.
+- `Savings` is money put aside. It is shown under "Left over" and is not spending. Taking money back out is a transfer.
 - `Transfer` is money between own accounts and never counts.
 - A payment without a category counts as spending (under "Not sorted"); a receipt without one does not count as income.
 - `Not itemised` is a card bill, or a Trading 212 card payment whose merchant only comes with the monthly report. It also
   counts under "Not sorted".
+- The total under "Money today" is cash, investments and pension. Property and loans stay on `Accounts` only.
 - A month counts in totals and averages once every included account's transactions reach its end (the earliest
   "Transactions up to" on `Accounts`). Later months are shown in grey.
 - Interest, dividends and trades inside investment accounts are not on `Transactions`. Their value is on `Accounts`.
@@ -32,13 +38,21 @@ There is no rule list. Your choices on `Transactions` are the memory (`src/core/
 
 1. your own choice on the line, which is never changed;
 2. your latest choice for the same merchant;
-3. a transfer between own accounts (by account number, holder name or the matching other side), or a card bill;
+3. a transfer between own accounts (by account number, holder name or the matching other side), as savings when earlier payments
+   to that party were; or a card bill;
 4. the category most earlier lines of the merchant have, then of its brand (first word);
 5. the type the bank gives the payment, e.g. a restaurant.
 
-Otherwise the category stays empty and the line is one to sort. Choosing a category fills the merchant's other lines at once and a
-message says how many. Tick "Only this one" first to change a single line. Lines from before the upgrade follow only when they had
-the category you replaced; choosing the old category again puts them back. Emptying a category lets the sheet decide again.
+Otherwise the category stays empty and the line is one to sort. Each dropdown only offers what fits the cell before it. Picking a
+Category first fills in its Type; a new Type waits on its line until you pick the Category. Choosing a category fills the
+merchant's other lines at once and a message says how many. Tick "Only this one" first to change a single line. Lines from before the upgrade follow only when they had
+the label you replaced; choosing the old one again puts them back. Emptying a category lets the sheet decide again.
+
+### Categories
+
+A line added on `Categories` gets its row on `Overview` at once and appears in the dropdowns. A renamed line takes its transactions
+along. `Overview` hides what has no amount in the chosen year, but not a category that was never used. A label still in use
+keeps its row when its line is removed.
 
 ### Accounts
 
@@ -53,14 +67,13 @@ a message, because the update writes those tabs itself.
 The columns after the visible ones on `Transactions` and `Accounts` are hidden: the sync needs them. Columns are found by their
 header, so they can be moved but not renamed.
 
-## Upgrading from the old tabs (once)
+## Upgrading to sub-categories (once)
 
 1. Push this version (`clasp push` from `bank-sync/`) and reload the sheet.
-2. *Bank Sync > Upgrade > 1. Upgrade to 4 tabs*. It copies the whole file in your Drive, then builds the new tabs. It stops without
-   writing anything when an account's number of transactions or total would differ. It asks for the link of the old
-   "Financial Planning" sheet and adds its older transactions, except the sources that copy a live account.
-   If it stops half-way, delete the new tabs and run it again: the old tabs are unchanged.
-3. Check `Overview` and `Transactions`, then *Upgrade > 2. Delete the old tabs*.
+2. *Bank Sync > Upgrade > 1. Add types and sub-categories*. It copies the whole file in your Drive, splits Category in three with
+   the labels the lines had before, builds `Investments`, and points `Emergency Fund` and `Cash Flow Scenarios` at the new tabs.
+   It asks for the link of the old "Financial Planning" sheet, which has the sub-categories of the older transactions.
+3. Check the tabs, then *Upgrade > 2. Delete the old tabs*. It refuses while a kept tab still reads one of them.
 4. Turn off the old Python categoriser on the Mac, which this version replaces:
    `launchctl bootout gui/$(id -u)/lu.niklas.categoriser; rm ~/Library/LaunchAgents/lu.niklas.categoriser.plist`.
    Its folder `~/categoriser` (with a Google key) can then be deleted.

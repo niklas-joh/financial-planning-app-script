@@ -109,7 +109,10 @@
       OVERVIEW: 'Overview',
       TRANSACTIONS: 'Transactions',
       ACCOUNTS: 'Accounts',
-      CATEGORIES: 'Categories'
+      CATEGORIES: 'Categories',
+      INVESTMENTS: 'Investments',
+      EMERGENCY_FUND: 'Emergency Fund',
+      SCENARIOS: 'Cash Flow Scenarios'
     }),
     KEEP: Object.freeze({
       TRADING212_TYPES: Object.freeze(['WITHDRAW', 'DEPOSIT']),

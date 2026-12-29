@@ -1,10 +1,14 @@
 /**
  * @fileoverview The `Transactions` tab: one line per transaction. The first columns are for the owner, who only ever
- * changes Category and "Only this one"; the columns after them are what the sync needs, and are hidden.
+ * changes Type, Category, Sub-category and "Only this one"; the columns after them are what the sync needs, and are
+ * hidden. In code the three are one label, `choice` (see `Categories`).
  */
 (function (ns) {
   /** What the owner decides on a line. A sync never replaces these with older values. */
-  const CHOICE_KEYS = Object.freeze(['choice', 'onlyThis', 'setBy', 'chosenAt']);
+  const CHOICE_KEYS = Object.freeze(['choice', 'onlyThis', 'setBy', 'chosenAt', 'was']);
+  /** The same, as columns. */
+  const CHOICE_CELLS = Object.freeze(['type', 'cat', 'sub', 'onlyThis', 'setBy', 'chosenAt', 'was']);
+  const LABEL_CELLS = Object.freeze(['type', 'cat', 'sub']);
 
   /** @type {Array<import('./table.js').Column>} */
   const COLUMNS = Object.freeze([
@@ -14,7 +18,9 @@
     { key: 'merchant', header: 'Merchant', type: 'text', shown: true },
     { key: 'details', header: 'Details', type: 'text', shown: true },
     { key: 'amountEur', header: 'Amount €', type: 'number' },
-    { key: 'choice', header: 'Category', type: 'text' },
+    { key: 'type', header: 'Type', type: 'text' },
+    { key: 'cat', header: 'Category', type: 'text' },
+    { key: 'sub', header: 'Sub-category', type: 'text' },
     { key: 'onlyThis', header: 'Only this one', type: 'flag' },
     { key: 'setBy', header: 'setBy', type: 'text' },
     { key: 'chosenAt', header: 'chosenAt', type: 'text' },
@@ -35,9 +41,30 @@
     { key: 'category', header: 'bankType', type: 'text' },
     { key: 'classification', header: 'classification', type: 'text' },
     { key: 'counterpartyAccount', header: 'counterpartyAccount', type: 'text' },
-    { key: 'reference', header: 'reference', type: 'text' }
+    { key: 'reference', header: 'reference', type: 'text' },
+    // The label a line had before the owner picked a new Type, until its Category is picked too.
+    { key: 'was', header: 'was', type: 'text' }
   ]);
-  const STORED = COLUMNS.filter(function (c) { return !c.shown && CHOICE_KEYS.indexOf(c.key) === -1; });
+  const STORED = COLUMNS.filter(function (c) { return !c.shown && CHOICE_CELLS.indexOf(c.key) === -1; });
+
+  /**
+   * @param {Object} cells - Row as on the tab.
+   * @returns {Object} Transaction, with its label as one `choice`.
+   */
+  function fromCells(cells) {
+    const t = Object.assign({}, cells, { choice: ns.Categories.path(cells.type, cells.cat, cells.sub) });
+    LABEL_CELLS.forEach(function (k) { delete t[k]; });
+    return t;
+  }
+
+  /**
+   * @param {Object} t - Transaction.
+   * @returns {Object} Row as on the tab.
+   */
+  function toCells(t) {
+    const label = ns.Categories.parts(t.choice);
+    return Object.assign({}, t, { type: label.type, cat: label.category, sub: label.sub });
+  }
 
   /**
    * @param {Object} t - Transaction from a provider, with its account's labels.
@@ -91,15 +118,18 @@
    * @param {function(Date): string} formatDate - Date to ISO date.
    * @param {function(): (function(Object): boolean)} countsFor - Gives the test for a transaction that counts on Overview.
    * @param {function(function(): *): *} exclusive - Runs an action while nothing else writes this tab.
-   * @returns {{exists: function(): boolean, load: function({blanks: boolean}=): Array<Object>, save: function(Array<Object>): number,
-   *   exclusive: function(function(): *): *, saveChoices: function(Array<Object>, Array<number>): void,
-   *   saveCounts: function(): void, renameChoice: function(string, string): void, position: function(string): number}} Store.
+   * @returns {{exists: function(): boolean, complete: function(): boolean, load: function({blanks: boolean}=): Array<Object>, save: function(Array<Object>): number,
+   *   labelAt: function(number): {type: string, cat: string, sub: string}, exclusive: function(function(): *): *, saveChoices: function(Array<Object>, Array<number>): void,
+   *   saveCounts: function(): void, renameChoice: function(string, string): number, position: function(string): number}} Store.
+   *   `labelAt` gives a row's three label cells as last loaded, also when they do not make a label yet (no Type).
    *   `saveChoices` writes by position, so load the rows and call it inside one `exclusive`.
    */
   function create(spreadsheet, formatDate, countsFor, exclusive) {
     const tab = ns.Config.TABS.TRANSACTIONS;
     const table = ns.Table.create(spreadsheet, tab, COLUMNS, formatDate);
     let written = '';
+    let cells = [];
+    const load = function (options) { cells = table.load(options); return cells.map(fromCells); };
 
     /**
      * Keeps a choice the owner made on the sheet after these rows were read (a sync can run for minutes).
@@ -108,7 +138,7 @@
      */
     function withNewerChoices(rows) {
       const onSheet = {};
-      table.load().forEach(function (t) { if (t.chosenAt) onSheet[ns.TxnMerge.rowKey(t)] = t; });
+      load().forEach(function (t) { if (t.chosenAt) onSheet[ns.TxnMerge.rowKey(t)] = t; });
       return rows.map(function (t) {
         const live = onSheet[ns.TxnMerge.rowKey(t)];
         if (!live || live.chosenAt <= (t.chosenAt || '')) return t;
@@ -119,29 +149,32 @@
     }
 
     /**
-     * Writes one column again, leaving the rest of the tab alone.
-     * @param {string} key - Column.
-     * @param {function(Object): *} valueOf - Its cell for a row.
+     * Writes some columns of neighbouring rows, leaving the rest of the tab alone.
+     * @param {number} first - Position of the first row.
+     * @param {Array<Object>} rows - Rows as on the tab; one without a transaction gets empty cells.
+     * @param {Array<string>} keys - Columns.
      */
-    function saveColumn(key, valueOf) {
-      exclusive(function () {
-        const rows = table.load({ blanks: true });
-        if (!rows.length) return;
-        spreadsheet.getSheetByName(tab).getRange(2, table.position(key), rows.length, 1)
-          .setValues(rows.map(function (t) { return [t.transactionId ? valueOf(t) : '']; }));
+    function writeColumns(first, rows, keys) {
+      const sheet = spreadsheet.getSheetByName(tab);
+      keys.forEach(function (key) {
+        const flag = COLUMNS.filter(function (c) { return c.key === key; })[0].type === 'flag';
+        sheet.getRange(first + 2, table.position(key), rows.length, 1)
+          .setValues(rows.map(function (t) { return [!t.transactionId ? '' : flag ? t[key] === true : t[key] || '']; }));
       });
     }
 
     return {
       exists: table.exists,
+      complete: table.complete,
       exclusive: exclusive,
-      load: table.load,
+      load: load,
+      labelAt: function (position) { const c = cells[position]; return { type: c.type, cat: c.cat, sub: c.sub }; },
       position: table.position,
       save: function (rows) {
         const counts = countsFor();
         exclusive(function () {
           const full = withNewerChoices(rows).map(function (t) {
-            return Object.assign({}, t, shownText(t), { month: monthOf(t), counts: counts(t) });
+            return Object.assign(toCells(t), shownText(t), { month: monthOf(t), counts: counts(t) });
           });
           const print = JSON.stringify(full);
           if (print !== written) table.save(full);
@@ -149,21 +182,29 @@
         });
         return rows.length;
       },
-      saveCounts: function () { saveColumn('counts', countsFor()); },
-      renameChoice: function (from, to) { saveColumn('choice', function (t) { return t.choice === from ? to : t.choice; }); },
+      saveCounts: function () {
+        const counts = countsFor();
+        exclusive(function () {
+          const rows = load({ blanks: true });
+          if (rows.length) writeColumns(0, rows.map(function (t) { return Object.assign({}, t, { counts: counts(t) }); }), ['counts']);
+        });
+      },
+      renameChoice: function (from, to) {
+        return exclusive(function () {
+          const rows = load({ blanks: true });
+          const renamed = rows.filter(function (t) { return t.choice === from; }).length;
+          if (renamed) writeColumns(0, rows.map(function (t) { return toCells(t.choice === from ? Object.assign({}, t, { choice: to }) : t); }), LABEL_CELLS.slice());
+          return renamed;
+        });
+      },
       saveChoices: function (rows, changed) {
-        const sheet = spreadsheet.getSheetByName(tab);
         const sorted = changed.slice().sort(function (a, b) { return a - b; });
         if (!sorted.length) return;
         const first = sorted[0];
-        const slice = rows.slice(first, sorted[sorted.length - 1] + 1);
-        CHOICE_KEYS.forEach(function (key) {
-          sheet.getRange(first + 2, table.position(key), slice.length, 1)
-            .setValues(slice.map(function (t) { return [key === 'onlyThis' ? t[key] === true : t[key] || '']; }));
-        });
+        writeColumns(first, rows.slice(first, sorted[sorted.length - 1] + 1).map(toCells), CHOICE_CELLS.slice());
       }
     };
   }
 
-  ns.TransactionsTab = { COLUMNS: COLUMNS, CHOICE_KEYS: CHOICE_KEYS, stored: stored, shownText: shownText, create: create };
+  ns.TransactionsTab = { COLUMNS: COLUMNS, stored: stored, shownText: shownText, create: create };
 })(globalThis.BankSync);

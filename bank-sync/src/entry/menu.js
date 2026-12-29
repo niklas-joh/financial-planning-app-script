@@ -158,16 +158,13 @@
     });
   }
 
-  /** Copies the file, then builds the four new tabs from the old ones. Deletes nothing. */
+  /** Copies the file, then gives the lines their type, category and sub-category. Deletes nothing. */
   function upgrade() {
     guarded(function () {
-      const ui = SpreadsheetApp.getUi();
-      const answer = ui.alert('Upgrade to 4 tabs', 'This makes a copy of the whole file in your Drive, then builds Overview, ' +
-        'Transactions, Accounts and Categories from your data. The old tabs stay until you delete them. It takes a few minutes. Continue?',
-      ui.ButtonSet.OK_CANCEL);
-      if (answer !== ui.Button.OK) return;
-      const link = ask('Older transactions', 'Paste the link of your old "Financial Planning" sheet to add its older transactions, ' +
-        'or leave this empty to go on without them:');
+      const link = ask('Add types and sub-categories', 'This makes a copy of the whole file in your Drive, then splits Category into Type, Category and ' +
+        'Sub-category, adds Investments, and connects Emergency Fund and Cash Flow Scenarios to the new tabs. It takes a few minutes.\n\n' +
+        'Paste the link of your old "Financial Planning" sheet, which has the sub-categories of the older transactions ' +
+        '(or leave this empty to go on without them):');
       if (link === null) return;
       showSummary('Bank Sync: Upgrade', withLock(function () { return ns.UpgradeSheet.run(link).join('\n'); }));
     });
@@ -183,7 +180,7 @@
         return;
       }
       const answer = ui.alert('Delete ' + names.length + ' old tabs?', names.join(', ') +
-        '\n\nCheck Overview and Transactions first. The copy made by the upgrade still has these tabs.', ui.ButtonSet.OK_CANCEL);
+        '\n\nCheck Overview, Transactions, Investments, Emergency Fund and Cash Flow Scenarios first. The copy made by the upgrade still has these tabs.', ui.ButtonSet.OK_CANCEL);
       if (answer !== ui.Button.OK) return;
       withLock(function () { ns.UpgradeSheet.deleteOldTabs(names); });
       ui.alert('Done. ' + names.length + ' tabs deleted.');
@@ -253,7 +250,7 @@ function onOpen() {
       .addItem('Turn daily update on', 'menuEnableDailySync')
       .addItem('Turn daily update off', 'menuDisableDailySync'))
     .addSubMenu(ui.createMenu('Upgrade')
-      .addItem('1. Upgrade to 4 tabs', 'menuUpgrade')
+      .addItem('1. Add types and sub-categories', 'menuUpgrade')
       .addItem('2. Delete the old tabs', 'menuDeleteOldTabs'))
     .addToUi();
 }
@@ -270,7 +267,7 @@ function menuFinishPluxee() { BankSync.Menu.finishPluxee(); }
 /** Menu entry: read every source and refresh the tabs. */
 function menuUpdate() { BankSync.Menu.update(); }
 
-/** Menu entry: build the four tabs from the old ones. */
+/** Menu entry: give the lines types and sub-categories. */
 function menuUpgrade() { BankSync.Menu.upgrade(); }
 
 /** Menu entry: delete the old tabs. */

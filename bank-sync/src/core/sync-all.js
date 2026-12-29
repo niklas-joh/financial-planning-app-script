@@ -12,6 +12,8 @@
    * @property {function(import('./config.js').ConnectionConfig): import('../providers/bank-provider.js').BankProvider} providerFor
    * @property {{load: function(): Array<Object>, save: function(Array<Object>): number}} store - The `Transactions` tab.
    * @property {Object} accounts - The accounts for this run (`Accounts.create`).
+   * @property {function(): Array<{type: string, category: string, sub: string}>} [categories] - The `Categories` list.
+   * @property {{save: function(import('../sheets/investments.js').Reading): void}} [investments] - The `Investments` tab.
    * @property {function(): Object<string, string>} csvEnds - End of the newest export per CSV account id.
    * @property {function(): number} nowMs - Clock.
    * @property {function(): string} todayIso - Today's date in the configured time zone.
@@ -43,7 +45,7 @@
    * @param {SyncAllDeps} deps - Services.
    * @param {number} budgetMs - Time left for it.
    * @param {number} startedAt - When the whole run started (epoch ms).
-   * @returns {{accounts: Array<Object>, balances: Array<Object>, transactions: Object,
+   * @returns {{accounts: Array<Object>, balances: Array<Object>, transactions: Object, holdings: ?Array<Object>,
    *   enrichments: Array<import('./txn-merge.js').Enrichment>}} What was read and the counts.
    * @throws {Error} Any provider error; TimeBudget when the time is up before every balance was read.
    */
@@ -59,7 +61,32 @@
       provider: provider, accounts: accounts, store: deps.store, nowMs: deps.nowMs, todayIso: deps.todayIso, budgetMs: budgetMs
     });
     const enrichments = typeof provider.getEnrichments === 'function' ? provider.getEnrichments() : [];
-    return { accounts: accounts, balances: balances, transactions: transactions, enrichments: enrichments };
+    // Read last: a source without holdings, or no time left, must not cost the transactions.
+    const holdings = typeof provider.getHoldings === 'function' && deps.investments && !outOfTime()
+      ? accounts.reduce(function (all, account) { return all.concat(provider.getHoldings(account.accountId)); }, []) : null;
+    return { accounts: accounts, balances: balances, transactions: transactions, holdings: holdings, enrichments: enrichments };
+  }
+
+  /**
+   * Writes the holdings and today's value to `Investments`. Skipped when an investment account was not read completely,
+   * so its history never shows a drop that did not happen. A failure is reported, never thrown.
+   * @param {Array<Object>} holdings - Open positions of every account.
+   * @param {Array<Object>} balances - Converted balances.
+   * @param {SyncAllDeps} deps - Services.
+   * @returns {?{error: string}} The failure, if any.
+   */
+  function keepInvestments(holdings, balances, deps) {
+    try {
+      const converted = deps.fx ? deps.fx.convertBalances(holdings).rows : holdings;
+      const value = function (kind) {
+        return balances.filter(function (b) { return b.valueKind === kind; }).reduce(function (sum, b) { return sum + b.amountEur; }, 0);
+      };
+      if (converted.concat(balances.filter(function (b) { return b.valueKind; })).some(function (x) { return typeof x.amountEur !== 'number'; })) return null;
+      deps.investments.save({ holdings: converted, today: deps.todayIso(), total: value('total'), investments: value('investments') });
+      return null;
+    } catch (e) {
+      return { error: ns.Redact.text(e.name + ': ' + e.message) };
+    }
   }
 
   /**
@@ -89,16 +116,17 @@
    */
   function sortOut(deps) {
     const rows = deps.store.load().filter(ns.Accounts.keeps);
-    const done = ns.Categorise.run(ns.TxnMerge.sortRows(rows), ns.Accounts.context(deps.accounts.rows()));
+    const done = ns.Categorise.run(ns.TxnMerge.sortRows(rows), Object.assign({ categories: deps.categories && deps.categories() },
+      ns.Accounts.context(deps.accounts.rows())));
     deps.store.save(ns.Categorise.forReading(done.rows));
-    return { toSort: done.rows.filter(function (t) { return !t.choice; }).length };
+    return { toSort: done.rows.filter(function (t) { return !ns.Categories.isSorted(t.choice); }).length };
   }
 
   /**
    * Runs the sync for all connections.
    * @param {SyncAllDeps} deps - Injected services.
    * @returns {{results: Array<ConnectionResult>, details: ?Object, fx: ?FxOutcome, toSort: number,
-   *   accounts: {due: Array<{name: string, action: string}>, error: (string|undefined)}}} Per-connection outcome, the
+   *   accounts: {due: Array<{name: string, action: string}>, error: (string|undefined)}, investments: ?{error: string}}} Per-connection outcome, the
    *   details applied (null if none were read), the EUR conversion counts (null without `deps.fx`), the lines without
    *   a category, and the accounts that need something. No transaction content.
    */
@@ -108,6 +136,8 @@
     let balances = [];
     let enrichments = [];
     let readIds = [];
+    let holdings = null;
+    let missed = false;
 
     const results = deps.connections.map(function (connection) {
       const result = { connection: connection.key, status: 'ok' };
@@ -122,6 +152,7 @@
           balances = balances.concat(done.balances);
           enrichments = enrichments.concat(done.enrichments);
           result.transactions = done.transactions;
+          if (done.holdings) holdings = (holdings || []).concat(done.holdings);
           if (done.transactions.complete) readIds = readIds.concat(done.accounts.map(function (a) { return a.accountId; }));
         } catch (e) {
           if (e.name === 'TimeBudget') {
@@ -132,6 +163,7 @@
           }
         }
       }
+      if (result.status !== 'ok' && connection.provider === ns.Config.TRADING212.PROVIDER_ID) missed = true;
       return result;
     });
 
@@ -154,7 +186,8 @@
     const accounts = deps.accounts.update({
       balances: balances, readIds: readIds, csvEnds: deps.csvEnds(), transactions: deps.store.load(), today: deps.todayIso()
     });
-    return { results: results, details: details, fx: fx, toSort: sorted.toSort, accounts: accounts };
+    const investments = holdings && !missed ? keepInvestments(holdings, balances, deps) : null;
+    return { results: results, details: details, fx: fx, toSort: sorted.toSort, accounts: accounts, investments: investments };
   }
 
   /**
@@ -192,6 +225,7 @@
       if (fx.error) lines.push({ text: 'EUR conversion failed (' + fx.error + ')', error: true });
     }
     if (outcome.accounts && outcome.accounts.error) lines.push({ text: 'Accounts could not be updated (' + outcome.accounts.error + ')', error: true });
+    if (outcome.investments) lines.push({ text: 'Investments could not be updated (' + outcome.investments.error + ')', error: true });
     return lines;
   }
 

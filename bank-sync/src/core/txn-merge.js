@@ -11,7 +11,7 @@
    */
   const DETAIL_FIELDS = ['counterparty', 'category', 'classification'];
   /** What the owner decided on the row; a source never has these, so they always stay. */
-  const CHOICE_FIELDS = ['choice', 'onlyThis', 'setBy', 'chosenAt'];
+  const CHOICE_FIELDS = ['choice', 'onlyThis', 'setBy', 'chosenAt', 'was'];
 
   /**
    * @typedef {Object} FetchedRange

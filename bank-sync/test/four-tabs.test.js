@@ -2,16 +2,19 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const BS = require('./load.js');
-const { fourTabs } = require('./four-tabs.js');
+const { fourTabs, iso } = require('./four-tabs.js');
+const { fakeSheetBook } = require('./fake-sheet.js');
 
 require('../src/entry/edits.js');
 
 const T = BS.TransactionsTab;
+const GROCERIES = 'Essentials|Groceries|';
+const GIFTS = 'Wants/Pleasure|Gifts|';
 let next = 0;
 const tx = (o) => ({
   ...T.stored({ provider: 'csv', accountId: 'testbank-1', account: 'Testbank Main', transactionId: 't' + next++, bookingDate: '2026-03-10', status: 'booked',
     amount: -10, amountEur: -10, currency: 'EUR', counterparty: 'Corner Market', ...o }),
-  choice: '', onlyThis: false, setBy: '', chosenAt: '', ...(o && o.pick)
+  choice: '', onlyThis: false, setBy: '', chosenAt: '', was: '', ...(o && o.pick)
 });
 const account = (o) => ({ include: true, name: 'Testbank Main', owner: 'alex', kind: 'Cash', balance: null, balanceDate: '', upTo: '', todo: '',
   id: 'testbank-1', provider: 'csv', connection: 'csv-alex', holder: '', iban: '', frequency: 'monthly', tracked: true, ...o });
@@ -46,15 +49,15 @@ test('transactions tab: a category chosen while a sync runs is not overwritten b
   store.save([tx({ transactionId: 'a' }), tx({ transactionId: 'b' })]);
   const read = store.load();
   const [header, first] = book.sheets.Transactions.grid;
-  Object.entries({ Category: 'Gifts', setBy: 'you', chosenAt: '2026-04-01T00:00:00Z' }).forEach(([h, v]) => { first[header.indexOf(h)] = v; });
-  store.save(read.map((t) => ({ ...t, choice: 'Groceries', setBy: 'auto' })));
-  assert.deepStrictEqual(store.load().map((t) => [t.choice, t.setBy]), [['Gifts', 'you'], ['Groceries', 'auto']]);
+  Object.entries({ Type: 'Wants/Pleasure', Category: 'Gifts', setBy: 'you', chosenAt: '2026-04-01T00:00:00Z' }).forEach(([h, v]) => { first[header.indexOf(h)] = v; });
+  store.save(read.map((t) => ({ ...t, choice: GROCERIES, setBy: 'auto' })));
+  assert.deepStrictEqual(store.load().map((t) => [t.choice, t.setBy]), [[GIFTS, 'you'], [GROCERIES, 'auto']]);
 });
 
 test('merge: a re-fetched row keeps the owner\'s category', () => {
-  const stored = tx({ transactionId: 'a', pick: { choice: 'Gifts', setBy: 'you', chosenAt: 'x' } });
+  const stored = tx({ transactionId: 'a', pick: { choice: GIFTS, setBy: 'you', chosenAt: 'x' } });
   const again = BS.TxnMerge.merge([stored], [T.stored(stored)], []);
-  assert.deepStrictEqual([again.updated, again.rows[0].choice, again.rows[0].setBy], [0, 'Gifts', 'you']);
+  assert.deepStrictEqual([again.updated, again.rows[0].choice, again.rows[0].setBy], [0, GIFTS, 'you']);
 });
 
 test('accounts: a new account gets a line; the owner\'s changes stay; a provider total splits into cash and investments', () => {
@@ -96,24 +99,43 @@ test('accounts: interest, dividends and trades are not kept; card payments, tran
   assert.ok(!dropped.some(BS.Accounts.keeps));
 });
 
-test('overview: one line per category, sums that end where the group ends, saved without one-offs', () => {
-  const categories = BS.Categories.DEFAULTS.map(([group, category]) => ({ group, category }));
-  const { cells, rows, years } = BS.Overview.build(categories, { firstYear: 2024, thisYear: 2026 });
-  assert.ok(cells.every((r) => r.length === BS.Overview.WIDTH));
+const listed = (...paths) => paths.map(BS.Categories.parts);
+const LIST = listed('Income|Work|Salary', 'Essentials|Groceries|Market', 'Essentials|Groceries|Other', 'Essentials|Health|', 'Wants/Pleasure|Gifts|', 'Transfer|Internal Transfer|');
+const labels = (built) => built.cells.map((r) => String(r[0]).trim());
+
+test('overview: a row per category and sub-category under its type; groups count by type, left over without savings and one-offs', () => {
+  const built = BS.Overview.build(BS.Categories.tree(LIST, []), { firstYear: 2024, thisYear: 2026 });
+  const { cells, rows, years } = built;
+  assert.ok(cells.every((r) => r.length === BS.Overview.EVER));
   assert.deepStrictEqual(years, [2026, 2025, 2024]);
-  const labels = cells.map((r) => r[0]);
-  categories.filter((c) => c.category !== 'Transfer').forEach((c) => assert.ok(labels.includes(c.category), c.category));
-  assert.ok(!labels.includes('Transfer'));
-  const essentials = rows.groups.Essentials;
-  assert.strictEqual(cells[essentials - 1][1], '=SUM(B' + (essentials + 1) + ':B' + (essentials + 6) + ')');
-  assert.strictEqual(cells[rows.saved - 1][1], '=B' + ['Income', 'Essentials', 'Wants', 'Not sorted'].map((g) => rows.groups[g]).join('-B'));
-  assert.ok(cells[rows.categories[0] - 1][1].includes('Transactions!$F$2:$F'));
-  assert.deepStrictEqual(cells.slice(6, 12).map((r) => r[0]), ['Income', 'Essentials', 'Wants', 'Not sorted', 'Saved', 'One-offs']);
+  assert.deepStrictEqual(labels(built).slice(26), ['Income', 'Work', 'Salary', 'Essentials', 'Groceries', 'Market', 'Other', 'Health', 'Wants/Pleasure', 'Gifts',
+    'Not sorted', 'No category yet', 'Left over', 'Savings', 'One-offs']);
+  assert.ok(cells[rows.groups.Essentials - 1][1].includes('"Essentials"') && cells[rows.groups.Essentials - 1][1].endsWith('"<>")'));
+  assert.strictEqual(cells[rows.left - 1][1], '=B' + ['Income', 'Essentials', 'Wants/Pleasure', 'Not sorted'].map((g) => rows.groups[g]).join('-B'));
+  assert.deepStrictEqual(labels(built).slice(6, 13), ['Income', 'Essentials', 'Wants/Pleasure', 'Not sorted', 'Left over', 'Put into savings', 'One-offs']);
 });
 
-test('overview: a group without categories is zero, not an error', () => {
-  const { cells, rows } = BS.Overview.build([{ group: 'Income', category: 'Salary' }], { firstYear: 2026, thisYear: 2026 });
-  assert.strictEqual(cells[rows.groups.Wants - 1][1], 0);
+test('overview: property and loans are not in the total', () => {
+  const text = JSON.stringify(BS.Overview.build([], { firstYear: 2026, thisYear: 2026 }).cells);
+  assert.ok(!/Property|Loan|Net worth/.test(text));
+});
+
+test('overview: a new category gets a row, and a label in use that is not on Categories keeps one', () => {
+  const tree = BS.Categories.tree(LIST.concat(listed('Wants/Pleasure|Pets|Food')), ['Essentials|Garden|Trees', 'Essentials|Groceries|', 'Essentials||', '']);
+  const found = labels(BS.Overview.build(tree, { firstYear: 2026, thisYear: 2026 }));
+  ['Pets', 'Food', 'Garden', 'Trees', 'No sub-category'].forEach((l) => assert.strictEqual(found.filter((x) => x === l).length, 1, l));
+});
+
+test('categories: picking one cell completes the line', () => {
+  const tree = BS.Categories.tree(LIST.concat(listed('Wants/Pleasure|Health|Spa')), []);
+  const done = (changed, type, category, sub) => BS.Categories.complete(changed, { type, category, sub }, tree);
+  assert.strictEqual(done('type', 'Essentials', 'Gifts', '').label, 'Essentials||', 'a category of another type goes');
+  assert.strictEqual(done('type', 'Wants/Pleasure', 'Health', '').label, 'Wants/Pleasure|Health|', 'one that exists there too stays');
+  assert.strictEqual(done('category', '', 'Groceries', '').label, 'Essentials|Groceries|', 'the type follows');
+  assert.deepStrictEqual(done('category', '', 'Health', ''), { label: '', unclear: ['Essentials', 'Wants/Pleasure'] });
+  assert.strictEqual(done('category', 'Essentials', 'Health', 'Market').label, 'Essentials|Health|', 'another category\'s sub-category goes');
+  assert.strictEqual(done('sub', 'Essentials', 'Groceries', 'Market').label, 'Essentials|Groceries|Market');
+  assert.strictEqual(done('category', 'Essentials', '', 'Market').label, '');
 });
 
 /** An edit of one cell, as Apps Script reports it. */
@@ -126,6 +148,7 @@ function edit(sheet, tab, row, column, value, { free = true, exclusive } = {}) {
     value, oldValue: oldValue === '' ? undefined : oldValue,
     source: Object.assign(sheet.book, { toast: (text) => toasts.push(text) }),
     range: { getSheet: () => ({ getName: () => tab }), getRow: () => row, getColumn: () => column, getNumRows: () => 1, getNumColumns: () => 1,
+      getA1Notation: () => String.fromCharCode(64 + column) + row,
       setValue: (v) => { grid[row - 1][column - 1] = v; },
       offset: (r, c) => ({ setValue: (v) => { grid[row - 1 + r][column - 1 + c] = v; } }) }
   };
@@ -133,7 +156,8 @@ function edit(sheet, tab, row, column, value, { free = true, exclusive } = {}) {
   let laidOut = 0;
   globalThis.LockService = { getScriptLock: () => ({ tryLock: () => free, releaseLock: () => {} }) };
   globalThis.SpreadsheetApp = { flush: () => {} };
-  BS.Container = { tabs: () => ({ ...fourTabs(sheet.book, exclusive), refreshOverview: () => { laidOut++; } }) };
+  BS.Container = { tabs: () => ({ ...fourTabs(sheet.book, exclusive), refresh: () => { laidOut++; }, refreshDropdowns: () => {} }) };
+  BS.Look = { tableRows: () => {} };
   try {
     globalThis.onEditForTest(event);
   } finally {
@@ -146,16 +170,16 @@ globalThis.onEditForTest = (e) => BS.Edits.handle(e);
 function filled() {
   const sheet = fourTabs();
   sheet.accountsTab.save([account({})]);
-  sheet.categoriesTab.save([{ group: 'Wants', category: 'Gifts' }, { group: 'Essentials', category: 'Groceries' }]);
+  sheet.categoriesTab.save([{ type: 'Wants/Pleasure', category: 'Gifts', sub: '' }, { type: 'Essentials', category: 'Groceries', sub: 'Market' }]);
   sheet.store.save([tx({ transactionId: 'a' }), tx({ transactionId: 'b' }), tx({ transactionId: 'c', counterparty: 'Elsewhere' })]);
   return sheet;
 }
 
 test('edit: choosing a category fills the merchant\'s other lines and says so', () => {
   const sheet = filled();
-  const { toasts } = edit(sheet, 'Transactions', 3, 7, 'Groceries');
+  const { toasts } = edit(sheet, 'Transactions', 3, 8, 'Groceries');
   assert.deepStrictEqual(fourTabs(sheet.book).store.load().map((t) => [t.transactionId, t.choice, t.setBy]),
-    [['a', 'Groceries', 'auto'], ['b', 'Groceries', 'you'], ['c', '', '']]);
+    [['a', GROCERIES, 'auto'], ['b', GROCERIES, 'you'], ['c', '', '']]);
   assert.match(toasts[0], /^Groceries also went to 1 other lines of Corner Market\./);
 });
 
@@ -167,9 +191,11 @@ test('edit: other columns change nothing', () => {
 
 test('edit: renaming a category keeps its lines and lays out Overview again', () => {
   const sheet = filled();
-  edit(sheet, 'Transactions', 2, 7, 'Groceries');
-  assert.strictEqual(edit(sheet, 'Categories', 3, 2, 'Food').laidOut, 1);
-  assert.deepStrictEqual(fourTabs(sheet.book).store.load().map((t) => t.choice), ['Food', 'Food', '']);
+  edit(sheet, 'Transactions', 2, 8, 'Groceries');
+  edit(sheet, 'Transactions', 2, 9, 'Market');
+  const { laidOut, toasts } = edit(sheet, 'Categories', 3, 2, 'Food');
+  assert.deepStrictEqual([laidOut, toasts], [1, ['2 transactions moved along']]);
+  assert.deepStrictEqual(fourTabs(sheet.book).store.load().map((t) => t.choice), ['Essentials|Food|Market', 'Essentials|Food|Market', '']);
 });
 
 test('edit: switching an account off takes its lines out of Overview', () => {
@@ -191,7 +217,7 @@ test('edit: switching an account off writes only the counts column', () => {
 
 test('edit: when a sync moved the lines just before, no line gets the category and the owner is told', () => {
   const sheet = filled();
-  const { toasts } = edit(sheet, 'Transactions', 2, 7, 'Gifts', { exclusive: (action) => {
+  const { toasts } = edit(sheet, 'Transactions', 2, 8, 'Gifts', { exclusive: (action) => {
     sheet.store.save([tx({ transactionId: 'new', counterparty: 'Newcomer' }), ...sheet.store.load().map((t) => ({ ...t, choice: '' }))]);
     return action();
   } });
@@ -201,9 +227,9 @@ test('edit: when a sync moved the lines just before, no line gets the category a
 
 test('edit: emptying a category or ticking "Only this one" is not taken for a moved line', () => {
   const sheet = filled();
-  edit(sheet, 'Transactions', 2, 7, 'Gifts');
-  assert.deepStrictEqual(edit(sheet, 'Transactions', 4, 8, 'TRUE').toasts, []);
-  const { toasts } = edit(sheet, 'Transactions', 2, 7, '');
+  edit(sheet, 'Transactions', 2, 8, 'Gifts');
+  assert.deepStrictEqual(edit(sheet, 'Transactions', 4, 10, 'TRUE').toasts, []);
+  const { toasts } = edit(sheet, 'Transactions', 2, 8, '');
   assert.ok(!toasts.some((t) => /choose again/.test(t)));
 });
 
@@ -221,4 +247,35 @@ test('edit: a typed balance gets a date, an emptied one loses it', () => {
   assert.match(sheet.accountsTab.load()[0].balanceDate, /^\d{4}-/);
   edit(sheet, 'Accounts', 2, at, '');
   assert.strictEqual(sheet.accountsTab.load()[0].balanceDate, '');
+});
+
+test('edit: a new Type waits on its line for a Category; then the merchant\'s other lines leave the old one too', () => {
+  const sheet = fourTabs();
+  sheet.accountsTab.save([account({})]);
+  sheet.categoriesTab.save(LIST);
+  const before = { choice: GIFTS, setBy: 'before' };
+  sheet.store.save([tx({ transactionId: 'a', pick: before }), tx({ transactionId: 'b', pick: before }), tx({ transactionId: 'c', pick: { ...before, choice: 'Essentials|Health|' } })]);
+  const now = () => fourTabs(sheet.book).store.load().map((t) => t.choice);
+  edit(sheet, 'Transactions', 2, 7, 'Essentials');
+  assert.deepStrictEqual(now(), ['Essentials||', GIFTS, 'Essentials|Health|']);
+  edit(sheet, 'Transactions', 2, 8, 'Groceries');
+  assert.deepStrictEqual(now(), [GROCERIES, GROCERIES, 'Essentials|Health|']);
+  assert.match(edit(sheet, 'Transactions', 2, 9, 'Market').toasts[0], /^Groceries > Market also went to 1 other lines/);
+  assert.deepStrictEqual(now(), [GROCERIES + 'Market', GROCERIES + 'Market', 'Essentials|Health|']);
+});
+
+test('investments: holdings by value with their gain; one history line per day, kept over syncs', () => {
+  const book = fakeSheetBook();
+  const { accountsTab } = fourTabs(book);
+  accountsTab.save([account({ kind: 'Investments' })]);
+  const tab = BS.Investments.create(book, iso, accountsTab.position);
+  const holding = (name, amountEur, totalCost) => ({ name, ticker: name, amount: amountEur, amountEur, totalCost });
+  tab.save({ holdings: [holding('Small', 20, 25), holding('Big', 80, 40), holding('Gone', 1, 1)], today: '2026-03-01', total: 110, investments: 101 }, [['2026-02-28', 5, 90, 95]]);
+  tab.save({ holdings: [holding('Small', 20, 25), holding('Big', 80, null)], today: '2026-03-01', total: 112, investments: 100 });
+  tab.save({ holdings: [holding('Small', 20, 25), holding('Big', 80, 40)], today: '2026-03-02', total: 111, investments: 100 });
+  const { AT } = BS.Investments;
+  const grid = book.sheets.Investments.grid;
+  assert.deepStrictEqual(grid.slice(AT.HOLDINGS + 1, AT.HOLDINGS + 5).map((r) => (r || []).slice(0, 6)).filter((r) => r[0]), [['Big', 80, 40, 40, 1, 0.8], ['Small', 20, 25, -5, -0.2, 0.2]]);
+  assert.deepStrictEqual(grid.slice(AT.HISTORY, AT.HISTORY + 4).map((r) => (r || []).slice(7, 11)).filter((r) => r[0]).map((r) => [iso(r[0]), ...r.slice(1)]),
+    [['2026-03-02', 11, 100, 111], ['2026-03-01', 12, 100, 112], ['2026-02-28', 5, 90, 95]]);
 });

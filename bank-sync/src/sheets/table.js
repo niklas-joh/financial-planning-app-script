@@ -43,8 +43,8 @@
    * @param {string} tab - Tab name.
    * @param {Array<Column>} columns - Its columns, in the order a new tab gets them.
    * @param {function(Date): string} formatDate - Date to ISO date in the script's time zone.
-   * @returns {{exists: function(): boolean, load: function({blanks: boolean}=): Array<Object>, save: function(Array<Object>): void,
-   *   position: function(string): number}} Table; `load` leaves out empty lines unless asked for `blanks` (then the first
+   * @returns {{exists: function(): boolean, complete: function(): boolean, load: function({blanks: boolean}=): Array<Object>, save: function(Array<Object>): void,
+   *   position: function(string): number}} Table; `complete` tells whether every column is there; `load` leaves out empty lines unless asked for `blanks` (then the first
    *   row is always line 2 of the tab); `position` is a column's place on the tab (from 1, 0 if missing).
    */
   function create(spreadsheet, tab, columns, formatDate) {
@@ -66,6 +66,12 @@
 
     return {
       exists: function () { return Boolean(spreadsheet.getSheetByName(tab)); },
+      complete: function () {
+        const sheet = spreadsheet.getSheetByName(tab);
+        if (!sheet || sheet.getLastRow() < 1) return false;
+        const header = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+        return columns.every(function (c) { return header.indexOf(c.header) !== -1; });
+      },
       load: function (options) {
         const cells = read();
         if (!cells) return [];

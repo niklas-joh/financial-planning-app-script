@@ -22,8 +22,9 @@
   ]);
   /** @type {Array<import('./table.js').Column>} */
   const CATEGORY_COLUMNS = Object.freeze([
-    { key: 'group', header: 'Group', type: 'text' },
-    { key: 'category', header: 'Category', type: 'text' }
+    { key: 'type', header: 'Type', type: 'text' },
+    { key: 'category', header: 'Category', type: 'text' },
+    { key: 'sub', header: 'Sub-category', type: 'text' }
   ]);
 
   /**
@@ -44,15 +45,17 @@
 
   /**
    * @param {Object} spreadsheet - Spreadsheet-like.
-   * @returns {Object} The `Categories` table: lines with both a group and a category.
+   * @returns {Object} The `Categories` table: lines with a type and a category. `lineAt` is one line of the tab, by
+   *   position, whatever it holds.
    */
   function categories(spreadsheet) {
     const table = ns.Table.create(spreadsheet, ns.Config.TABS.CATEGORIES, CATEGORY_COLUMNS, String);
     return Object.assign({}, table, {
       load: function () {
-        return table.load().map(function (r) { return { group: r.group.trim(), category: r.category.trim() }; })
-          .filter(function (r) { return r.group && r.category; });
-      }
+        return table.load().map(function (r) { return ns.Categories.parts(ns.Categories.path(r.type, r.category, r.sub)); })
+          .filter(function (r) { return r.category; });
+      },
+      lineAt: function (position) { return table.load({ blanks: true })[position] || { type: '', category: '', sub: '' }; }
     });
   }
 

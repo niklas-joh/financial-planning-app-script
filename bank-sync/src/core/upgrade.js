@@ -1,51 +1,54 @@
 /**
- * @fileoverview One-time move from the 27 old tabs to the four new ones. Pure: it takes the old tabs' rows and returns
- * the new ones, with a check that nothing was lost. The old tabs are only deleted by a separate step the owner confirms.
- * Remove this file (and its menu items) once the upgrade is done.
+ * @fileoverview One-time step from one Category column to a type, a category and a sub-category. Pure: rows in, rows out.
+ * The new labels are the owner's own old ones, read again from the old `categorised` tab and the older sheet.
+ * Remove this file, `planning-tabs.js`, `entry/upgrade-sheet.js` and their menu items once the upgrade is done.
  */
 (function (ns) {
   const C = ns.Categories;
-  const HOUSE = 'House purchase';
+  const G = C.TYPES;
+  const YOU = ns.Categorise.SET_BY.YOU;
+  const BEFORE = ns.Categorise.SET_BY.BEFORE;
+  const HISTORY = 'history';
   /** A payment this large under Mortgage was the purchase itself, not a monthly payment. */
   const HOUSE_FROM = 20000;
-  /** An old source whose rows are mostly in the live data already is a copy of a live account. */
-  const COPY_SHARE = 0.6;
-  const HISTORY = 'history';
-
-  /** Old category to new, per old type; '*' is any other category of the type. */
-  const FROM_OLD = Object.freeze({
-    Income: { 'Child Support': 'Benefits', '*': 'Other income' },
-    Essentials: {
-      Children: 'Children', Groceries: 'Groceries', Health: 'Health', Taxes: 'Taxes', Mortgage: 'Housing', Rent: 'Housing',
-      '*': 'Home and bills'
-    },
-    'Wants/Pleasure': {
-      Car: 'Car and transport', Transportation: 'Car and transport', Children: "Kids' activities", 'Eating out': 'Eating out',
-      Gifts: 'Gifts', Shopping: 'Shopping', Subscription: 'Subscriptions', Subscriptions: 'Subscriptions', Vacation: 'Travel',
-      '*': 'Other wants'
-    },
-    Extra: { Mortgage: HOUSE, '*': 'Large one-offs' },
-    Savings: { '*': C.TRANSFER },
-    'Internal Transfer': { '*': C.TRANSFER }
-  });
-  /** Old sub-categories that say more than their category. */
-  const BY_SUB = Object.freeze({
-    Salary: 'Salary', Bonus: 'Salary', CAE: 'Benefits', 'Creche subsidy': 'Benefits', 'Meal Vouchers': 'Benefits', 'AI models': 'Subscriptions'
+  /** Old type names that changed. */
+  const TYPE_NOW = Object.freeze({ 'Extra': G.ONE_OFFS, 'Internal Transfer': G.TRANSFER });
+  const CATEGORY_NOW = Object.freeze({ Subscriptions: 'Subscription' });
+  /** The one-column categories, for a line the owner chose himself after the first upgrade. */
+  const FROM_ONE = Object.freeze({
+    Salary: [G.INCOME, 'Salary', ''], Benefits: [G.INCOME, 'Child Support', ''], 'Other income': [G.INCOME, 'Other', ''],
+    Housing: [G.ESSENTIALS, 'Mortgage', ''], Groceries: [G.ESSENTIALS, 'Groceries', ''], Children: [G.ESSENTIALS, 'Children', ''],
+    Health: [G.ESSENTIALS, 'Health', ''], 'Home and bills': [G.ESSENTIALS, 'Home', ''], Taxes: [G.ESSENTIALS, 'Taxes', ''],
+    'Eating out': [G.WANTS, 'Eating out', ''], Shopping: [G.WANTS, 'Shopping', ''], 'Car and transport': [G.WANTS, 'Transportation', ''],
+    Travel: [G.WANTS, 'Vacation', ''], Subscriptions: [G.WANTS, 'Subscription', ''], "Kids' activities": [G.WANTS, 'Children', 'Activities'],
+    Gifts: [G.WANTS, 'Gifts', ''], 'Other wants': [G.WANTS, 'Other', ''], 'House purchase': [G.ONE_OFFS, 'House purchase', ''],
+    'Large one-offs': [G.ONE_OFFS, 'Other', ''], 'Not itemised': [G.NOT_ITEMISED, 'Card payment', ''], Transfer: [G.TRANSFER, 'Internal Transfer', '']
   });
 
   /**
-   * @param {{type: string, category: string, subCategory: string, amount: number}} old - Old label.
-   * @returns {string} New category, or '' without a usable label.
+   * @param {string} category - One of the first upgrade's categories.
+   * @returns {string} Its label; '' for none.
    */
-  function categoryFor(old) {
-    const type = String(old.type || '').trim();
-    const category = String(old.category || '').trim();
-    const sub = String(old.subCategory || '').trim();
-    const table = FROM_OLD[type];
-    if (!table) return '';
-    if (category === 'Mortgage' && (sub === 'Notary' || Math.abs(old.amount) >= HOUSE_FROM)) return HOUSE;
-    if ((type === 'Income' || type === 'Wants/Pleasure') && BY_SUB[sub]) return BY_SUB[sub];
-    return table[category] || table['*'];
+  function fromOne(category) {
+    const one = FROM_ONE[category];
+    return one ? C.path(one[0], one[1], one[2]) : '';
+  }
+
+  /**
+   * @param {{type: string, category: string, subCategory: string}} old - Old label.
+   * @param {number} amount - Euros.
+   * @returns {string} New label, or '' without a usable one.
+   */
+  function labelFor(old, amount) {
+    const clean = function (x) { return String(x || '').trim(); };
+    const type = TYPE_NOW[clean(old.type)] || clean(old.type);
+    const category = CATEGORY_NOW[clean(old.category)] || clean(old.category);
+    const sub = clean(old.subCategory);
+    if (C.TYPE_LIST.indexOf(type) === -1 || !category) return '';
+    if (category === 'Mortgage' && (type === G.ONE_OFFS || sub === 'Notary' || Math.abs(amount) >= HOUSE_FROM)) {
+      return C.path(G.ONE_OFFS, 'House purchase', sub);
+    }
+    return C.path(type, category, type === G.TRANSFER && sub === category ? '' : sub);
   }
 
   /**
@@ -85,188 +88,78 @@
   }
 
   /**
-   * @param {Array<Object>} old - Rows of the old transaction tabs.
-   * @param {Array<Object>} labels - Rows of the old `categorised` tab.
-   * @param {function(Date): string} formatDate - Date to ISO date.
-   * @returns {Array<Object>} Transactions with the category they had.
-   */
-  function liveRows(old, labels, formatDate) {
-    const byId = {};
-    labels.forEach(function (l) { if (l.type && !byId[l.transactionId]) byId[l.transactionId] = l; });
-    return old.filter(function (o) { return o.transactionId; }).map(function (o) {
-      const t = ns.TransactionsTab.stored(Object.assign({}, o, {
-        amount: number(o.amount), amountEur: number(o.amountEur), fxRate: number(o.fxRate),
-        bookingDate: isoDate(o.bookingDate, formatDate), valueDate: isoDate(o.valueDate, formatDate),
-        fxRateDate: isoDate(o.fxRateDate, formatDate), transactionId: String(o.transactionId), accountId: String(o.accountId)
-      }));
-      const label = byId[t.transactionId];
-      let choice = label ? categoryFor({ type: label.type, category: label.category, subCategory: label.subCategory, amount: t.amountEur || 0 }) : '';
-      // An old rule filed card payments as savings, and a card bill was filed as a transfer: decide both again.
-      if (choice === C.TRANSFER && (t.classification === 'card' || t.category === 'MONTHLY_VISA_PAYMENT')) choice = '';
-      const mine = Boolean(choice) && label.reviewed === true || Boolean(choice) && String(label.reviewed).toUpperCase() === 'TRUE';
-      return Object.assign(t, {
-        choice: choice, onlyThis: false, setBy: choice ? (mine ? ns.Categorise.SET_BY.YOU : ns.Categorise.SET_BY.BEFORE) : '',
-        chosenAt: mine ? String(label.updatedAt || '') : ''
-      });
-    });
-  }
-
-  /**
-   * Transactions of the older sheet that no live account has (closed accounts, and years before the sync).
+   * Labels of the older sheet's transactions, by the id the first upgrade gave them, and by what the line says for one
+   * whose id no longer comes out the same.
    * @param {Array<Object>} old - Its rows by header.
-   * @param {Array<Object>} live - Transactions already there.
-   * @param {Array<string>} owners - Known owners, to recognise one in a source's name.
    * @param {function(Date): string} formatDate - Date to ISO date.
-   * @returns {{rows: Array<Object>, skipped: Array<string>, unreadable: number}} Rows, the sources that are copies of
-   *   live accounts, and rows without a date or an amount.
+   * @returns {function(Object): string} Label of a stored transaction, or ''.
    */
-  function historyRows(old, live, owners, formatDate) {
-    const id = function (date, amount) { return date + '|' + Number(amount).toFixed(2); };
-    const known = {};
-    live.forEach(function (t) { known[id(t.bookingDate, t.amountEur)] = true; });
-    let unreadable = 0;
-    const bySource = {};
+  function historyLabels(old, formatDate) {
+    const used = {};
+    const byId = {};
+    const byText = {};
+    const textOf = function (source, date, amount, text) { return [source, date, Number(amount).toFixed(2), text].join('|'); };
     old.forEach(function (o) {
       const date = isoDate(o.Date, formatDate);
       const amount = number(o.Amount);
-      if (!date || amount === null) {
-        if (o.Date || o.Amount) unreadable++;
-        return;
-      }
+      if (!date || amount === null) return;
       const source = String(o.Source || '').trim() || 'Other';
-      (bySource[source] = bySource[source] || []).push({ o: o, date: date, amount: amount });
+      const base = HISTORY + '-' + ns.Hash.fnv1a([source, date, amount, String(o.Operation || ''), String(o.Reference || '')].join('|'));
+      used[base] = (used[base] || 0) + 1;
+      const label = labelFor({ type: o.Type, category: o.Category, subCategory: o['Sub-Category'] }, amount);
+      byId[base + '-' + used[base]] = label;
+      byText[textOf(source, date, amount, String(o.Communication || o.Operation || '').replace(/\s+/g, ' ').trim())] = label;
     });
-    const skipped = [];
-    const rows = [];
-    const used = {};
-    Object.keys(bySource).forEach(function (source) {
-      const list = bySource[source];
-      const shared = list.filter(function (r) { return known[id(r.date, r.amount)]; }).length;
-      if (list.length > 5 && shared / list.length >= COPY_SHARE) {
-        skipped.push(source);
-        return;
-      }
-      const slug = ns.Connections.slug(source);
-      const owner = owners.filter(function (o) { return o && slug.indexOf(ns.Connections.slug(o)) !== -1; })[0] || '';
-      list.forEach(function (r) {
-        const text = String(r.o.Communication || r.o.Operation || '').replace(/\s+/g, ' ').trim();
-        const base = HISTORY + '-' + ns.Hash.fnv1a([source, r.date, r.amount, String(r.o.Operation || ''), String(r.o.Reference || '')].join('|'));
-        used[base] = (used[base] || 0) + 1;
-        const choice = categoryFor({ type: r.o.Type, category: r.o.Category, subCategory: r.o['Sub-Category'], amount: r.amount });
-        rows.push(Object.assign(ns.TransactionsTab.stored({
-          bookingDate: r.date, valueDate: isoDate(r.o['Value Date'], formatDate), account: source, owner: owner, amountEur: r.amount,
-          provider: HISTORY, accountId: HISTORY + '-' + slug, transactionId: base + '-' + used[base], status: 'booked',
-          amount: r.amount, currency: 'EUR', fxRate: 1, fxRateDate: r.date, counterparty: String(r.o['Beneficiary Name'] || '').trim(), description: text
-        }), { choice: choice, onlyThis: false, setBy: choice ? ns.Categorise.SET_BY.BEFORE : '', chosenAt: '' }));
-      });
-    });
-    return { rows: rows, skipped: skipped, unreadable: unreadable };
+    return function (t) { return byId[t.transactionId] || byText[textOf(t.account, t.bookingDate, t.amount, t.description)] || ''; };
   }
 
   /**
-   * @param {Object} old - `owners` (old `account_owners`), `coverage` (old `data_coverage`), `manual` (old
-   *   `manual_balances`, with `amountEur`) and `balances` (old `raw_balances`), all by header.
-   * @param {Array<Object>} transactions - Live transactions.
-   * @param {string} today - ISO date.
+   * Gives every transaction its label. A line the owner chose himself since the first upgrade keeps that choice, without
+   * sub-category; the lines the sheet had filled in are decided again.
+   * @param {{rows: Array<Object>, categorised: Array<Object>, history: Array<Object>, context: Object}} old -
+   *   `rows` are the transactions with their one `category1`; the others are the old tabs by header.
    * @param {function(Date): string} formatDate - Date to ISO date.
-   * @returns {Array<import('./accounts.js').AccountRow>} The new `Accounts` lines.
+   * @returns {{transactions: Array<Object>, categories: Array<Object>, report: Array<string>}} Rows in reading order, the
+   *   new category list and what to tell the owner.
    */
-  function accountRows(old, transactions, today, formatDate) {
-    const upTo = {};
-    old.coverage.forEach(function (c) { if (c.accountId) upTo[String(c.accountId)] = isoDate(c.upTo, formatDate); });
-    const holders = {};
-    old.balances.forEach(function (b) { if (b.holderName) holders[String(b.accountId)] = b.holderName; });
-    const shared = { save: function () {}, load: function () { return []; } };
-    const accounts = ns.Accounts.create(shared);
-    old.owners.filter(function (o) { return o.accountId; }).forEach(function (o) {
-      accounts.assign([{
-        provider: String(o.provider), accountId: String(o.accountId), bank: String(o.bank || ''), accountName: String(o.accountName || ''),
-        connection: String(o.connection || ''), holderName: holders[String(o.accountId)] || '', ibanMasked: String(o.ibanMasked || '')
-      }], { holder: '' });
+  function build(old, formatDate) {
+    const labels = {};
+    old.categorised.forEach(function (l) { if (l.type && !labels[l.transactionId]) labels[l.transactionId] = l; });
+    const history = historyLabels(old.history, formatDate);
+    const hadOne = {};
+    let kept = 0;
+    const rows = old.rows.map(function (r) {
+      const t = Object.assign({}, r, { choice: '', was: '' });
+      delete t.category1;
+      if (r.setBy !== YOU && r.setBy !== BEFORE) return Object.assign(t, { setBy: '', chosenAt: '' });
+      const l = labels[t.transactionId];
+      const later = r.setBy === YOU && !(l && String(l.updatedAt || '') === r.chosenAt);
+      const label = later ? '' : l ? labelFor(l, t.amountEur || 0) : history(t);
+      if (later) kept++;
+      return Object.assign(t, later ? { choice: fromOne(r.category1) } : { choice: label, setBy: label ? r.setBy : '', chosenAt: label ? r.chosenAt : '' });
     });
-    const rows = accounts.rows();
-    const byName = {};
-    rows.forEach(function (r, i) {
-      const o = old.owners.filter(function (x) { return String(x.accountId) === r.id; })[0];
-      r.owner = ns.Connections.slug(String(o.owner || ''));
-      r.frequency = String(o.frequency || r.frequency);
-      r.upTo = upTo[r.id] || '';
-      byName[r.name] = rows[i];
+    const starters = C.toList(C.STARTERS.concat(rows.map(function (t) { return t.choice; })));
+    const done = ns.Categorise.run(ns.TxnMerge.sortRows(rows), Object.assign({ categories: starters }, old.context));
+    // A line whose old label is not found, and that nothing else decides, keeps its one category.
+    old.rows.forEach(function (r) { if (r.setBy === YOU || r.setBy === BEFORE) hadOne[r.transactionId] = r; });
+    done.rows = done.rows.map(function (t) {
+      const r = !t.choice && hadOne[t.transactionId];
+      return r ? Object.assign({}, t, { choice: fromOne(r.category1), setBy: r.setBy, chosenAt: r.chosenAt }) : t;
     });
-    old.manual.filter(function (m) { return m.accountName; }).sort(function (a, b) {
-      return isoDate(a.date, formatDate) < isoDate(b.date, formatDate) ? -1 : 1;
-    }).forEach(function (m) {
-      const name = ns.Accounts.nameOf(String(m.bank === 'Property' ? '' : m.bank || ''), String(m.accountName));
-      let row = byName[name];
-      if (!row) {
-        row = byName[name] = {
-          include: true, name: name, owner: '', kind: 'Cash', balance: null, balanceDate: '', upTo: '', todo: '',
-          id: 'manual:' + ns.Connections.slug(name), provider: '', connection: '', holder: '', iban: '', frequency: '', tracked: false
-        };
-        rows.push(row);
-      }
-      row.owner = ns.Connections.slug(String(m.owner || '')) || row.owner;
-      if (ns.Accounts.KINDS.indexOf(m.kind) !== -1) row.kind = m.kind;
-      if (number(m.amountEur) === null) return;
-      row.balance = number(m.amountEur);
-      row.balanceDate = isoDate(m.date, formatDate);
-    });
-    return ns.Accounts.refresh(rows, {
-      balances: old.balances.map(function (b) { return Object.assign({}, b, { accountId: String(b.accountId), amountEur: number(b.amountEur) }); }),
-      readIds: [], csvEnds: {}, transactions: transactions, today: today
-    });
-  }
-
-  /**
-   * @param {Array<Object>} rows - Transactions.
-   * @returns {Object<string, {rows: number, cents: number}>} Rows and total per account id.
-   */
-  function totals(rows) {
-    const out = {};
-    rows.forEach(function (t) {
-      const at = out[t.accountId] || (out[t.accountId] = { rows: 0, cents: 0 });
-      at.rows++;
-      at.cents += Math.round((number(t.amountEur) || 0) * 100);
-    });
-    return out;
-  }
-
-  /**
-   * Builds the new tabs from the old ones.
-   * @param {Object} old - Old tabs, each as rows by header: `transactions`, `unclassified`, `categorised`, `owners`,
-   *   `coverage`, `manual` (with `amountEur`), `balances`, and `history` (the older sheet's transactions).
-   * @param {string} today - ISO date.
-   * @param {function(Date): string} formatDate - Date to ISO date.
-   * @returns {{transactions: Array<Object>, accounts: Array<Object>, categories: Array<Object>, report: Array<string>}} New rows
-   *   and what to tell the owner (counts and account names only).
-   * @throws {Error} DataError when an account's rows or total differ between old and new.
-   */
-  function build(old, today, formatDate) {
-    const source = old.transactions.concat(old.unclassified).filter(function (t) { return t.transactionId; });
-    const live = liveRows(source, old.categorised, formatDate);
-    const accounts = accountRows(old, live, today, formatDate);
-    const history = historyRows(old.history, live, accounts.map(function (a) { return a.owner; }), formatDate);
-    const sorted = ns.TxnMerge.sortRows(live.concat(history.rows));
-    const done = ns.Categorise.run(sorted, ns.Accounts.context(accounts));
-    const before = totals(source.map(function (t) { return Object.assign({}, t, { accountId: String(t.accountId) }); }));
-    const after = totals(done.rows);
-    const wrong = Object.keys(before).filter(function (id) {
-      return !after[id] || after[id].rows !== before[id].rows || after[id].cents !== before[id].cents;
-    });
-    if (wrong.length) throw ns.Errors.create('DataError', 'The totals of ' + wrong.length + ' accounts differ after the move; nothing was written');
-    const open = done.rows.filter(function (t) { return !t.choice; }).length;
+    const inUse = done.rows.map(function (t) { return t.choice; });
+    const categories = C.toList(C.STARTERS.concat(inUse));
+    const count = function (test) { return done.rows.filter(test).length; };
     return {
       transactions: ns.Categorise.forReading(done.rows),
-      accounts: accounts,
-      categories: C.DEFAULTS.map(function (d) { return { group: d[0], category: d[1] }; }),
+      categories: categories,
       report: [
-        'Transactions moved: ' + live.length + ', in ' + Object.keys(before).length + ' accounts; the count and total of each are the same as before.',
-        'Older transactions added: ' + history.rows.length + (history.unreadable ? ' (' + history.unreadable + ' without a date or amount left out)' : '') + '.',
-        'Left out as copies of live accounts: ' + (history.skipped.join(', ') || 'none') + '.',
-        'Lines to sort: ' + open + '.'
+        'Transactions: ' + done.rows.length + '. With a sub-category: ' + count(function (t) { return C.parts(t.choice).sub; }) +
+          ', with a category only: ' + count(function (t) { const x = C.parts(t.choice); return x.category && !x.sub; }) +
+          ', still to sort: ' + count(function (t) { return !C.isSorted(t.choice); }) + '.',
+        'Categories you chose yourself since the first upgrade: ' + kept + ' (kept).'
       ]
     };
   }
 
-  ns.Upgrade = { build: build, objects: objects, categoryFor: categoryFor, isoDate: isoDate, number: number };
+  ns.Upgrade = { build: build, objects: objects, labelFor: labelFor, isoDate: isoDate, number: number };
 })(globalThis.BankSync);

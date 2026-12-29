@@ -90,11 +90,12 @@
   }
 
   /**
-   * The four tabs of the spreadsheet.
+   * The tabs of the spreadsheet.
    * @param {Object} spreadsheet - Spreadsheet.
-   * @returns {{accountsTab: Object, categoriesTab: Object, accounts: Object, store: Object, ready: function(): boolean,
-   *   refreshOverview: function(): void}} The tables, the accounts of this run, whether the tabs are there, and a way
-   *   to lay out `Overview` again.
+   * @returns {{accountsTab: Object, categoriesTab: Object, accounts: Object, store: Object, investments: Object, ready: function(): boolean,
+   *   refresh: function(): void, refreshDropdowns: function(Array<Object>, Array<number>, Array<Object>): void}} The tables,
+   *   the accounts of this run, whether the tabs are there in their current form, a way to lay out `Overview` and every
+   *   dropdown after the category list or the lines changed, and one to set the dropdowns of some lines.
    */
   function tabs(spreadsheet) {
     const formatDate = ns.Gas.dateFormatter(ns.Config.TIMEZONE);
@@ -105,11 +106,19 @@
     return {
       accountsTab: accountsTab, categoriesTab: categoriesTab, accounts: accounts, store: store,
       // `Transactions` alone proves nothing: Sheets ignores case, so it also finds the old `transactions`.
-      ready: function () { return accountsTab.exists() && categoriesTab.exists() && store.exists(); },
-      refreshOverview: function () {
-        const dates = store.load().map(function (t) { return t.bookingDate; }).filter(Boolean).sort();
+      ready: function () { return accountsTab.complete() && categoriesTab.complete() && store.complete(); },
+      investments: ns.Investments.create(spreadsheet, formatDate, accountsTab.position),
+      refreshDropdowns: function (rows, positions, list) {
+        ns.Look.dropdowns(spreadsheet, store.position, ns.Categories.tree(list, []), rows, positions);
+      },
+      refresh: function () {
+        const rows = store.load();
+        const list = categoriesTab.load();
+        const used = rows.map(function (t) { return t.choice; });
+        ns.Look.dropdowns(spreadsheet, store.position, ns.Categories.tree(list, []), rows);
+        const dates = rows.map(function (t) { return t.bookingDate; }).filter(Boolean).sort();
         const thisYear = Number(formatDate(new Date()).slice(0, 4));
-        ns.Look.overview(spreadsheet, categoriesTab.load(), {
+        ns.Look.overview(spreadsheet, ns.Categories.tree(list, used), {
           firstYear: Number((dates[0] || String(thisYear)).slice(0, 4)), thisYear: thisYear,
           transactionsAt: store.position, accountsAt: accountsTab.position
         });
@@ -121,12 +130,12 @@
    * Runs one sync and lays out `Overview` again. Used by the menu and by the daily trigger, so both do the same.
    * @param {Object} wired - Services from `services()`.
    * @returns {Object} Outcome of `SyncAll.run`.
-   * @throws {Error} ConfigError before the upgrade to the four tabs.
+   * @throws {Error} ConfigError before the upgrade to types and sub-categories.
    */
   function sync(wired) {
     const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
     const sheet = tabs(spreadsheet);
-    if (!sheet.ready()) throw ns.Errors.config('Run "Upgrade to 4 tabs" in the Bank Sync menu first');
+    if (!sheet.ready()) throw ns.Errors.config('Run "Upgrade > 1. Add types and sub-categories" in the Bank Sync menu first');
     const formatDate = ns.Gas.dateFormatter(ns.Config.TIMEZONE);
     const todayIso = function () { return formatDate(new Date()); };
     const startedAt = wired.nowMs();
@@ -137,14 +146,17 @@
       providerFor: function (c) { return providerFor(c, wired, env); },
       store: sheet.store,
       accounts: sheet.accounts,
+      categories: sheet.categoriesTab.load,
+      investments: sheet.investments,
       csvEnds: function () { return ns.CsvFolders.exportEnds(wired.props); },
       nowMs: wired.nowMs,
       todayIso: todayIso,
       fx: fxService(todayIso)
     });
-    ns.Look.transactions(spreadsheet);
+    ns.Look.transactions(spreadsheet, sheet.store.position);
     ns.Look.smallTabs(spreadsheet);
-    sheet.refreshOverview();
+    sheet.refresh();
+    ns.Look.investments(spreadsheet);
     return outcome;
   }
 
